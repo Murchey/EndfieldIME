@@ -105,14 +105,16 @@ try {
       }
     }
   }
-  $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio/Installer/vswhere.exe'
-  if (Test-Path -LiteralPath $vswhere -PathType Leaf) {
-    $arm64EcInstall = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64EC -property installationPath
-    if ($LASTEXITCODE -ne 0 -or -not $arm64EcInstall) {
-      $missing += 'Visual Studio C++ ARM64EC component (Microsoft.VisualStudio.Component.VC.Tools.ARM64EC)'
+  $arm64EcCompiler = if ($env:VCToolsInstallDir) { Join-Path $env:VCToolsInstallDir 'bin/Hostx64/arm64ec/cl.exe' } else { $null }
+  if (-not ($arm64EcCompiler -and (Test-Path -LiteralPath $arm64EcCompiler -PathType Leaf))) {
+    $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio/Installer/vswhere.exe'
+    $arm64EcInstall = $null
+    if (Test-Path -LiteralPath $vswhere -PathType Leaf) {
+      $arm64EcInstall = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64EC -property installationPath
     }
-  } else {
-    $missing += 'Visual Studio Installer vswhere.exe (required to detect ARM64EC tools)'
+    if ($LASTEXITCODE -ne 0 -or -not $arm64EcInstall) {
+      $missing += 'Visual Studio C++ ARM64EC tools (Microsoft.VisualStudio.Component.VC.Tools.ARM64EC)'
+    }
   }
   if ($missing.Count) {
     throw ('Missing build prerequisites: ' + ($missing -join '; ') +
