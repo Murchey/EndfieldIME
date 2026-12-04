@@ -41,6 +41,7 @@ if ($h -or $help -eq "--help") {
   exit
 }
 function SafeExit {
+  param ([int]$Code = 0)
   function SafeDelVars {
     param ( $vars)
     $vars | ForEach-Object {
@@ -51,7 +52,7 @@ function SafeExit {
     }
   }
   SafeDelVars @("authorization", "proxy_", "api_pat", "url_pat", "url_replace")
-  exit
+  exit $Code
 }
 # set $os if $os not provide
 if (!$os) {
@@ -134,33 +135,10 @@ if ($proxy) {
 }
 # try request response
 try {
-  $response = Invoke-RestMethod @webRequestParams
+  $response = Invoke-RestMethod @webRequestParams -ErrorAction Stop
 } catch {
   Write-Host "❌ Error Invoke-RestMethod @webRequestParams: $($_.Exception.Message)"
-  SafeExit
-}
-# check 7z available
-try {
-  $null = Get-Command 7z -ErrorAction Stop
-  $cmdOk = $true
-} catch {
-  $cmdOk = $false
-  if($extract) {
-    Write-Host "❌ Error: 7z is not available. Maybe 7z is not in PATH or not installed";
-    $original_7z_url = "https://github.com/ip7z/7zip/releases/download/24.08/7zr.exe";
-    if ($url_pat -and $url_replace) {
-      $original_7z_url = $original_7z_url -replace $url_pat, $url_replace;
-    }
-    try {
-      Write-Host "We will download 7z console tool from: $original_7z_url";
-      Invoke-WebRequest -Uri $original_7z_url -OutFile ".\7z.exe";
-      $env:Path += ";$PWD";
-      $cmdOk = $true
-    } catch{
-      Write-Host "Error download 7z commandline tool";
-      SafeExit
-    }
-  }
+  SafeExit 1
 }
 # check 64 bit
 function Is64Bit {
@@ -197,195 +175,231 @@ function Is64Bit {
   }
 }
 if ($os -eq "Windows" -and $use -eq "weasel") {
-  if (Is64Bit) {
+  $dllbit64 = Is64Bit
+  if ($dllbit64) {
     $pattern = "rime-" + $revision_pattern + "-" + $os + "-" + $build_variant + "-x64\.7z"
   } else {
     $pattern = "rime-" + $revision_pattern + "-" + $os + "-" + $build_variant + "-x86\.7z"
   }
 }
-# check if file already downloaded
-$ignore_urls = @()
-$files_current_dir = Get-ChildItem -Path . -Name
-if ($null -ne $response.assets -and $response.assets.Count -gt 0) {
-  $response.assets | ForEach-Object {
-    $url = $_.browser_download_url
-    if ($url -match "http.*\/([^/]+)$") {
-      $filename = $matches[1]
-      if ($files_current_dir -contains $filename) {
-        $file_info = Get-ChildItem -Path . $filename -ErrorAction SilentlyContinue
-        # file size the same as the source
-        if ($file_info.Length -eq $_.size) {
-          $ignore_urls += $url
-        }
-      }
+# Validate the selected assets before using any existing downloads or build outputs.
+$assets = @($response.assets | Where-Object { $pattern -and $_.browser_download_url -match "/(?:$pattern)$" })
+if (-not $assets.Count) {
+  Write-Host "❌ Error: No matching assets found for $os $build_variant."
+  SafeExit 1
+}
+if ($os -eq "Windows" -and $build_variant -eq "msvc" -and $use -eq "dev") {
+  foreach ($architecture in @("x86", "x64")) {
+    $runtimePattern = "/rime-" + $revision_pattern + "-Windows-msvc-" + $architecture + "\.7z$"
+    if (-not ($assets | Where-Object { $_.browser_download_url -match $runtimePattern })) {
+      Write-Host "❌ Error: Missing $architecture runtime asset required by -use dev."
+      SafeExit 1
     }
   }
 }
-# start to download files
-$fileNames = @()
-if ($null -ne $response.assets -and $response.assets.Count -gt 0) {
-  if ($parallel) {
-    $fileNames += $response.assets | ForEach-Object -Parallel {
-      $url = $_.browser_download_url
-      if ($using:ignore_urls -contains $url -and $url -match $using:pattern) {
-        $fileName = [System.IO.Path]::GetFileName($url)
-        Write-Host "☑  $fileName is already in the current directory."
-        return $fileName
-      }
-      if ($using:url_pat -and $using:url_replace) {
-        $url = $url -replace $using:url_pat, $using:url_replace
-      }
-      if ($url -match $using:pattern) {
-        $fileName = [System.IO.Path]::GetFileName($url)
-        Write-Host "⏳ Downloading $fileName..."
-        $downloadParams = @{
-          Uri = $url
-          OutFile = $fileName
-        }
-        if ($using:proxy) {
-          $downloadParams.Proxy = $using:proxy
-          $downloadParams.ProxyCredential = $using:webRequestParams.ProxyCredential
-        }
-        try {
-          Invoke-WebRequest @downloadParams
-          Write-Host "☑  Downloaded $fileName to the current directory."
-          return $fileName
-        } catch {
-          Write-Host "❌ Error downloading ${fileName}: $($_.Exception.Message)"
-        }
-      }
-    } -ThrottleLimit 4
-  } else {
-    $response.assets | ForEach-Object {
-      $url = $_.browser_download_url
-      if ($url_pat -and $url_replace) {
-        $url = $url -replace $url_pat, $url_replace
-      }
-      if ($ignore_urls -contains $url -and $url -match $pattern) {
-        $fileName = [System.IO.Path]::GetFileName($url)
-        Write-Host "☑  $fileName is already in the current directory."
-        $fileNames += $fileName
-      } else {
-        if ($url -match $pattern) {
-          $fileName = [System.IO.Path]::GetFileName($url)
-          Write-Host "⏳ Downloading $fileName..."
-          $downloadParams = @{
-            Uri = $url
-            OutFile = $fileName
-          }
-          if ($proxy) {
-            $downloadParams.Proxy = $proxy
-            $downloadParams.ProxyCredential = $webRequestParams.proxyCredential
-          }
-          try {
-            Invoke-WebRequest @downloadParams
-            Write-Host "☑  Downloaded $fileName to the current directory."
-            $fileNames += $fileName
-          } catch {
-            Write-Host "❌ Error downloading ${fileName}: $($_.Exception.Message)"
-          }
-        }
-      }
+# Share the checked download between Windows PowerShell and parallel runspaces.
+$download = {
+  param ($asset, $requestOptions, $mirrorPattern, $mirrorReplacement, $downloadDir)
+  $url = $asset.browser_download_url
+  $fileName = [IO.Path]::GetFileName($url)
+  $archive = Join-Path $downloadDir $fileName
+  $partial = "$archive.$([guid]::NewGuid()).part"
+  try {
+    $existing = Get-Item -LiteralPath $archive -ErrorAction SilentlyContinue
+    if ($existing -is [IO.FileInfo] -and $asset.size -gt 0 -and $existing.Length -eq $asset.size) {
+      Write-Host "☑  $fileName is already in the current directory."
+      return $fileName
     }
+    if ($mirrorPattern -and $mirrorReplacement) {
+      $url = $url -replace $mirrorPattern, $mirrorReplacement
+    }
+    Write-Host "⏳ Downloading $fileName..."
+    Invoke-WebRequest @requestOptions -Uri $url -OutFile $partial | Out-Null
+    $size = (Get-Item -LiteralPath $partial -ErrorAction Stop).Length
+    if ($size -le 0 -or ($null -ne $asset.size -and $size -ne $asset.size)) {
+      throw "Downloaded file size does not match the release asset."
+    }
+    if ($existing -and $existing.PSIsContainer) { throw "An output directory has the same name as the archive." }
+    Move-Item -LiteralPath $partial -Destination $archive -Force -ErrorAction Stop
+    Write-Host "☑  Downloaded $fileName to the current directory."
+    return $fileName
+  } catch {
+    Write-Host "❌ Error downloading $($fileName): $($_.Exception.Message)"
+  } finally {
+    Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
   }
-  # $fileNames not empty, 7z available, and $extract is $true, to extract files
-  if ($fileNames -and $cmdOk -and $extract) {
-    $fileNames.GetEnumerator() | ForEach-Object {
-      $outPath = $_ -replace "(\.7z|\.tar\.bz2)|(deps-)", ''
-      if ((-not $revision) -and $outPath -match "^rime-($revision_pattern)-") {
-        $revision = $matches[1]
-      }
-      if ($_ -match ".*\.tar\.bz2") {
-        $tmpTarFile = $_ -replace '.bz2$', ''
-        7z x $_ > $null
-        7z x $tmpTarFile -o"$outPath" -y > $null
-        Remove-Item $tmpTarFile > $null
-      } else {
-        7z x $_ * -o"$outPath" -y > $null
-      }
-      Write-Host "☑  Extracted $_ to $outPath"
-    }
-    if ($os -eq "Windows" -and $build_variant -eq "msvc") {
-      $dir86 = Get-ChildItem -Path $("rime-"+$revision+"-*x86") -Directory
-      $dir64 = Get-ChildItem -Path $("rime-"+$revision+"-*x64") -Directory
-      function MyCopyItem {
-        param ([string]$src, [string]$subpath, [string]$dest)
-        if (-not (Test-Path -Path $dest)) {
-          New-Item -ItemType Directory -Path $dest > $null
-        }
-        if (Test-Path (Join-Path -Path $src -ChildPath $subpath)) {
-          Copy-Item "$src\$subpath" $dest -ErrorAction Stop
-          Write-Host "☑  $(Split-Path $src -Leaf)\$subpath has been copied to $dest"
-        }
-      }
-      function KillEndfieldServer {
-        $processName = "EndfieldIMEServer"
-        $process = Get-Process $processName -ErrorAction SilentlyContinue
-        while ($process) {
-          if ($process) {
-            Stop-Process -Name $processName -Force -ErrorAction SilentlyContinue
-          }
-          Start-Sleep -Seconds 0.5
-          $process = Get-Process $processName -ErrorAction SilentlyContinue
-          if (-not $process) {
-            Write-Host "☑  $processName has been killed"
-          }
-        }
-      }
-      if ( $use -eq "dev"){
-        if ((Test-Path ".\include") `
-        -and (Test-Path ".\lib") -and (Test-Path ".\lib64") `
-        -and (Test-Path ".\output\Win32")) {
-          # Staging build inputs must not stop an installed upstream Weasel.
-          Remove-Item include\rime_*.h -ErrorAction SilentlyContinue
-          MyCopyItem -src $dir86 -subpath "dist\include\rime_*.h" -dest "include\"
-          MyCopyItem -src $dir86 -subpath "dist\lib\rime.lib"     -dest "lib\"
-          MyCopyItem -src $dir86 -subpath "dist\lib\rime.dll"     -dest "output\Win32\"
-          MyCopyItem -src $dir86 -subpath "dist\lib\rime.pdb"     -dest "output\Win32\"
-          MyCopyItem -src $dir64 -subpath "dist\lib\rime.lib"     -dest "lib64\"
-          MyCopyItem -src $dir64 -subpath "dist\lib\rime.dll"     -dest "output\"
-          MyCopyItem -src $dir64 -subpath "dist\lib\rime.pdb"     -dest "output\"
-          MyCopyItem -src $dir64 -subpath "share\opencc\*.*"      -dest "output\data\opencc\"
-          Remove-Item -Path $dir64 -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
-          Remove-Item -Path $dir86 -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
-        } else {
-          Write-Host "❌ current directory is not a weasel source directory"
-        }
-      } elseif ($use -eq "weasel") {
-        if ([Environment]::Is64BitOperatingSystem) {
-          $registryPath = "HKLM:\SOFTWARE\WOW6432Node\Murchey\EndfieldIME"
-        } else {
-          $registryPath = "HKLM:\SOFTWARE\Murchey\EndfieldIME"
-        }
-        try {
-          $weaselRoot = (Get-ItemProperty -Path $registryPath -ErrorAction Stop).'WeaselRoot'
-          $servercmd = Join-Path -Path $weaselRoot -ChildPath "EndfieldIMEServer.exe"
-          KillEndfieldServer
-          $processName = "EndfieldIMEServer"
-          $dllbit64 = Is64Bit
-          MyCopyItem -src $(if ($dllbit64) { $dir64 } else { $dir86 }) -subpath "dist\lib\rime.dll" -dest $weaselRoot
-          MyCopyItem -src $(if ($dllbit64) { $dir64 } else { $dir86 }) -subpath "dist\lib\rime.pdb" -dest $weaselRoot
-          if ($dllbit64) {
-            Remove-Item -Path $dir64 -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
-          } else {
-            Remove-Item -Path $dir86 -Recurse -Force -Confirm:$false -ErrorAction SilentlyContinue
-          }
-          Start-Process $servercmd -WorkingDirectory $weaselRoot
-          if ($(Get-Process $processName -ErrorAction SilentlyContinue)) {
-            Write-Host "☑  $processName has been started"
-          }
-        } catch [System.UnauthorizedAccessException] {
-          Write-Host "❗ $_ please run as Administrator!"
-          Start-Process $servercmd -WorkingDirectory $weaselRoot
-          Write-Host "☑  $processName started"
-          SafeExit
-        } catch {
-          Write-Host "❌ Error: $_"
-        }
-      }
-    }
-  }
+}
+$downloadDir = (Get-Location).Path
+$downloadOptions = @{ UseBasicParsing = $true; ErrorAction = 'Stop' }
+if ($proxy) {
+  $downloadOptions.Proxy = $proxy
+  $downloadOptions.ProxyCredential = $webRequestParams.ProxyCredential
+}
+if ($parallel) {
+  $downloadScript = $download.ToString()
+  $fileNames = @($assets | ForEach-Object -Parallel {
+    & ([scriptblock]::Create($using:downloadScript)) $_ $using:downloadOptions $using:url_pat $using:url_replace $using:downloadDir
+  } -ThrottleLimit 4)
 } else {
-  Write-Host "❌ Error: No assets found for the latest release."
+  $fileNames = @(foreach ($asset in $assets) {
+    & $download $asset $downloadOptions $url_pat $url_replace $downloadDir
+  })
+}
+if ($fileNames.Count -ne $assets.Count) {
+  Write-Host "❌ Error: One or more release assets failed to download."
+  SafeExit 1
+}
+if (-not $extract) { SafeExit }
+
+$sevenZip = Get-Command 7z -ErrorAction SilentlyContinue
+if (-not $sevenZip) {
+  $sevenZipUrl = "https://github.com/ip7z/7zip/releases/download/24.08/7zr.exe"
+  if ($url_pat -and $url_replace) { $sevenZipUrl = $sevenZipUrl -replace $url_pat, $url_replace }
+  $sevenZip = Join-Path $downloadDir '7z.exe'
+  $partial = "$sevenZip.$([guid]::NewGuid()).part"
+  try {
+    Write-Host "7z is not in PATH. Downloading 7z console tool from: $sevenZipUrl"
+    Invoke-WebRequest @downloadOptions -Uri $sevenZipUrl -OutFile $partial | Out-Null
+    if ((Get-Item -LiteralPath $partial -ErrorAction Stop).Length -le 0) { throw "Empty 7z download." }
+    if (Test-Path -LiteralPath $sevenZip -PathType Container) { throw "$sevenZip is a directory." }
+    Move-Item -LiteralPath $partial -Destination $sevenZip -Force -ErrorAction Stop
+  } catch {
+    Write-Host "❌ Error downloading 7z console tool: $($_.Exception.Message)"
+    SafeExit 1
+  } finally {
+    Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
+  }
+}
+
+function Expand-RimeArchive {
+  param ([string]$Archive, [string]$Destination)
+  & $sevenZip x -y "-o$Destination" $Archive > $null
+  if ($LASTEXITCODE -ne 0) { throw "7z could not extract '$Archive' (exit $LASTEXITCODE)." }
+}
+
+# Extract into fresh staging so old output and .tar intermediates cannot mask failures.
+$staging = Join-Path $downloadDir ('.get-rime-' + [guid]::NewGuid())
+$extracted = @{}
+try {
+  New-Item -ItemType Directory -Path $staging -ErrorAction Stop > $null
+  foreach ($fileName in $fileNames) {
+    $outName = $fileName -replace '\.7z$|\.tar\.bz2$', '' -replace '^rime-deps-', 'rime-'
+    $outPath = Join-Path $staging $outName
+    $archive = Join-Path $downloadDir $fileName
+    if ($fileName -match '\.tar\.bz2$') {
+      Expand-RimeArchive $archive $staging
+      $archive = Join-Path $staging ($fileName -replace '\.bz2$', '')
+      if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) { throw "Missing extracted tar: $archive" }
+    }
+    Expand-RimeArchive $archive $outPath
+    if (-not (Test-Path -LiteralPath $outPath -PathType Container)) { throw "Missing extraction output for $fileName." }
+    $extracted[$outName] = $outPath
+    Write-Host "☑  Extracted $fileName to $outName"
+  }
+
+  if ($os -eq "Windows" -and $build_variant -eq "msvc" -and $use -in @("dev", "weasel")) {
+    # Resolve copy sources only from runtime archives processed by this invocation.
+    $dir86 = foreach ($fileName in $fileNames -match ('^rime-' + $revision_pattern + '-Windows-msvc-x86\.7z$')) {
+      $extracted[([IO.Path]::GetFileNameWithoutExtension($fileName))]
+    }
+    $dir64 = foreach ($fileName in $fileNames -match ('^rime-' + $revision_pattern + '-Windows-msvc-x64\.7z$')) {
+      $extracted[([IO.Path]::GetFileNameWithoutExtension($fileName))]
+    }
+    function MyCopyItem {
+      param ([string]$src, [string]$subpath, [string]$dest)
+      if (-not (Test-Path -Path $dest)) {
+        New-Item -ItemType Directory -Path $dest -ErrorAction Stop > $null
+      }
+      if (Test-Path (Join-Path -Path $src -ChildPath $subpath)) {
+        Copy-Item "$src\$subpath" $dest -ErrorAction Stop
+        Write-Host "☑  $(Split-Path $src -Leaf)\$subpath has been copied to $dest"
+      }
+    }
+    function KillEndfieldServer {
+      $processName = "EndfieldIMEServer"
+      $process = Get-Process $processName -ErrorAction SilentlyContinue
+      while ($process) {
+        if ($process) {
+          Stop-Process -Name $processName -Force -ErrorAction SilentlyContinue
+        }
+        Start-Sleep -Seconds 0.5
+        $process = Get-Process $processName -ErrorAction SilentlyContinue
+        if (-not $process) {
+          Write-Host "☑  $processName has been killed"
+        }
+      }
+    }
+    if ($use -eq "dev") {
+      # Validate all required files before touching the previous build inputs.
+      if (@($dir86).Count -ne 1 -or @($dir64).Count -ne 1) { throw "Expected one extracted runtime per architecture (x86 and x64)." }
+      foreach ($required in @(
+        (Join-Path $dir86 'dist/include/rime_api.h'),
+        (Join-Path $dir86 'dist/lib/rime.lib'), (Join-Path $dir86 'dist/lib/rime.dll'),
+        (Join-Path $dir64 'dist/lib/rime.lib'), (Join-Path $dir64 'dist/lib/rime.dll')
+      )) {
+        if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Missing required extracted file: $required" }
+      }
+      if ((Test-Path ".\include") `
+      -and (Test-Path ".\lib") -and (Test-Path ".\lib64") `
+      -and (Test-Path ".\output\Win32")) {
+        # Staging build inputs must not stop an installed upstream Weasel.
+        Remove-Item include\rime_*.h -ErrorAction SilentlyContinue
+        MyCopyItem -src $dir86 -subpath "dist\include\rime_*.h" -dest "include\"
+        MyCopyItem -src $dir86 -subpath "dist\lib\rime.lib"     -dest "lib\"
+        MyCopyItem -src $dir86 -subpath "dist\lib\rime.dll"     -dest "output\Win32\"
+        MyCopyItem -src $dir86 -subpath "dist\lib\rime.pdb"     -dest "output\Win32\"
+        MyCopyItem -src $dir64 -subpath "dist\lib\rime.lib"     -dest "lib64\"
+        MyCopyItem -src $dir64 -subpath "dist\lib\rime.dll"     -dest "output\"
+        MyCopyItem -src $dir64 -subpath "dist\lib\rime.pdb"     -dest "output\"
+        MyCopyItem -src $dir64 -subpath "share\opencc\*.*"      -dest "output\data\opencc\"
+      } else {
+        throw "Current directory is not a weasel source directory."
+      }
+    } elseif ($use -eq "weasel") {
+      $runtimeDir = if ($dllbit64) { $dir64 } else { $dir86 }
+      if (@($runtimeDir).Count -ne 1 -or -not (Test-Path -LiteralPath (Join-Path $runtimeDir 'dist/lib/rime.dll') -PathType Leaf)) {
+        throw "Missing required extracted rime.dll for the selected architecture."
+      }
+      if ([Environment]::Is64BitOperatingSystem) {
+        $registryPath = "HKLM:\SOFTWARE\WOW6432Node\Murchey\EndfieldIME"
+      } else {
+        $registryPath = "HKLM:\SOFTWARE\Murchey\EndfieldIME"
+      }
+      try {
+        $weaselRoot = (Get-ItemProperty -Path $registryPath -ErrorAction Stop).'WeaselRoot'
+        $servercmd = Join-Path -Path $weaselRoot -ChildPath "EndfieldIMEServer.exe"
+        KillEndfieldServer
+        $processName = "EndfieldIMEServer"
+        MyCopyItem -src $runtimeDir -subpath "dist\lib\rime.dll" -dest $weaselRoot
+        MyCopyItem -src $runtimeDir -subpath "dist\lib\rime.pdb" -dest $weaselRoot
+        Start-Process $servercmd -WorkingDirectory $weaselRoot
+        if ($(Get-Process $processName -ErrorAction SilentlyContinue)) {
+          Write-Host "☑  $processName has been started"
+        }
+      } catch [System.UnauthorizedAccessException] {
+        Write-Host "❗ $_ please run as Administrator!"
+        Start-Process $servercmd -WorkingDirectory $weaselRoot
+        Write-Host "☑  $processName started"
+        SafeExit
+      } catch {
+        Write-Host "❌ Error: $_"
+      }
+    }
+  } else {
+    foreach ($outName in $extracted.Keys) {
+      $outPath = $extracted[$outName]
+      $destination = Join-Path $downloadDir $outName
+      if (Test-Path -LiteralPath $destination -PathType Container) {
+        Get-ChildItem -LiteralPath $outPath -Force | Copy-Item -Destination $destination -Recurse -Force -ErrorAction Stop
+      } else {
+        Move-Item -LiteralPath $outPath -Destination $destination -ErrorAction Stop
+      }
+    }
+  }
+} catch {
+  Write-Host "❌ Error extracting or staging release assets: $($_.Exception.Message)"
+  SafeExit 1
+} finally {
+  Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
 }
 SafeExit

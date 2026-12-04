@@ -139,7 +139,7 @@ rem build booost
 if %build_boost% == 1 (
   call :build_boost
   if errorlevel 1 exit /b 1
-  cd /d %WEASEL_ROOT%
+  cd /d "%WEASEL_ROOT%"
 )
 
 rem -------------------------------------------------------------------------
@@ -148,7 +148,7 @@ if %build_rime% == 1 (
   if not exist librime\build.bat (
     git submodule update --init --recursive
   )
-  cd %WEASEL_ROOT%\librime
+  cd /d "%WEASEL_ROOT%\librime"
   rem clean cache before building
   for %%a in ( build dist lib ^
     deps\glog\build ^
@@ -162,10 +162,12 @@ if %build_rime% == 1 (
 
   rem build x64 librime
   set ARCH=x64
-  call :build_librime_platform x64 %WEASEL_ROOT%\lib64 %WEASEL_ROOT%\output
+  call :build_librime_platform x64 "%WEASEL_ROOT%\lib64" "%WEASEL_ROOT%\output"
+  if errorlevel 1 exit /b 1
   rem build Win32 librime
   set ARCH=Win32
-  call :build_librime_platform Win32 %WEASEL_ROOT%\lib %WEASEL_ROOT%\output\Win32
+  call :build_librime_platform Win32 "%WEASEL_ROOT%\lib" "%WEASEL_ROOT%\output\Win32"
+  if errorlevel 1 exit /b 1
   rem clean the modified file
   rem git checkout .
   rem git submodule foreach git checkout .
@@ -180,12 +182,18 @@ if %build_weasel% == 1 (
     set build_opencc=1
   )
 )
-if %build_data% == 1 call :build_data
-if %build_opencc% == 1 call :build_opencc_data
+if %build_data% == 1 (
+  call :build_data
+  if errorlevel 1 exit /b 1
+)
+if %build_opencc% == 1 (
+  call :build_opencc_data
+  if errorlevel 1 exit /b 1
+)
 
 if %build_weasel% == 0 goto end
 
-cd /d %WEASEL_ROOT%
+cd /d "%WEASEL_ROOT%"
 
 set WEASEL_PROJECT_PROPERTIES=BOOST_ROOT^
   PLATFORM_TOOLSET^
@@ -271,7 +279,7 @@ rem build boost
     architecture=arm^
     address-model=64
   
-  cd /d %BOOST_ROOT%
+  cd /d "%BOOST_ROOT%"
   if not exist b2.exe call bootstrap.bat
   if errorlevel 1 goto error
   b2 %BJAM_OPTIONS_X86% stage %BOOST_COMPILED_LIBS%
@@ -289,9 +297,12 @@ rem build boost
 
 rem ---------------------------------------------------------------------------
 :build_data
-  copy %WEASEL_ROOT%\LICENSE.txt output\
-  copy %WEASEL_ROOT%\README.md output\README.txt
-  copy %WEASEL_ROOT%\plum\rime-install.bat output\
+  copy "%WEASEL_ROOT%\LICENSE.txt" output\
+  if errorlevel 1 goto error
+  copy "%WEASEL_ROOT%\README.md" output\README.txt
+  if errorlevel 1 goto error
+  copy "%WEASEL_ROOT%\plum\rime-install.bat" output\
+  if errorlevel 1 goto error
   set plum_dir=plum
   set rime_dir=output/data
   set WSLENV=plum_dir:rime_dir
@@ -301,14 +312,14 @@ rem ---------------------------------------------------------------------------
 
 rem ---------------------------------------------------------------------------
 :build_opencc_data
-  if not exist %WEASEL_ROOT%\librime\share\opencc\TSCharacters.ocd2 (
-    cd %WEASEL_ROOT%\librime
+  if not exist "%WEASEL_ROOT%\librime\share\opencc\TSCharacters.ocd2" (
+    cd /d "%WEASEL_ROOT%\librime"
     call build.bat deps %rime_build_variant%
     if errorlevel 1 goto error
   )
-  cd %WEASEL_ROOT%
+  cd /d "%WEASEL_ROOT%"
   if not exist output\data\opencc mkdir output\data\opencc
-  copy %WEASEL_ROOT%\librime\share\opencc\*.* output\data\opencc\
+  copy "%WEASEL_ROOT%\librime\share\opencc\*.*" output\data\opencc\
   if errorlevel 1 goto error
   exit /b
 
@@ -316,7 +327,7 @@ rem ---------------------------------------------------------------------------
 rem %1 : ARCH
 rem %2 : push | pop , push to backup when pop to restore
 :stash_build
-  pushd %WEASEL_ROOT%\librime
+  pushd "%WEASEL_ROOT%\librime"
   for %%a in ( build dist lib ^
     deps\glog\build ^
     deps\googletest\build ^
@@ -342,9 +353,9 @@ rem %3 : target_path of rime.dll, base %WEASEL_ROOT% or abs path
   rem restore backuped %1 build
   call :stash_build %1 pop
 
-  cd %WEASEL_ROOT%\librime
+  cd /d "%WEASEL_ROOT%\librime"
   if not exist env.bat (
-    copy %WEASEL_ROOT%\env.bat env.bat
+    copy "%WEASEL_ROOT%\env.bat" env.bat
   )
   if not exist lib\opencc.lib (
     call build.bat deps %rime_build_variant%
@@ -359,14 +370,14 @@ rem %3 : target_path of rime.dll, base %WEASEL_ROOT% or abs path
     goto error
   )
 
-  cd %WEASEL_ROOT%\librime
+  cd /d "%WEASEL_ROOT%\librime"
   call :stash_build %1 push
 
-  copy /Y %WEASEL_ROOT%\librime\dist_%1\include\rime_*.h %WEASEL_ROOT%\include\
+  copy /Y "%WEASEL_ROOT%\librime\dist_%1\include\rime_*.h" "%WEASEL_ROOT%\include\"
   if errorlevel 1 goto error
-  copy /Y %WEASEL_ROOT%\librime\dist_%1\lib\rime.lib %2\
+  copy /Y "%WEASEL_ROOT%\librime\dist_%1\lib\rime.lib" "%~2\"
   if errorlevel 1 goto error
-  copy /Y %WEASEL_ROOT%\librime\dist_%1\lib\rime.dll %3\
+  copy /Y "%WEASEL_ROOT%\librime\dist_%1\lib\rime.dll" "%~3\"
   if errorlevel 1 goto error
 
   exit /b
@@ -374,9 +385,9 @@ rem ---------------------------------------------------------------------------
 
 :error
 
-cd %WEASEL_ROOT%
+cd /d "%WEASEL_ROOT%"
 echo error building weasel...
 exit /b 1
 
 :end
-cd %WEASEL_ROOT%
+cd /d "%WEASEL_ROOT%"

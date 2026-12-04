@@ -105,6 +105,15 @@ try {
       }
     }
   }
+  $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio/Installer/vswhere.exe'
+  if (Test-Path -LiteralPath $vswhere -PathType Leaf) {
+    $arm64EcInstall = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64EC -property installationPath
+    if ($LASTEXITCODE -ne 0 -or -not $arm64EcInstall) {
+      $missing += 'Visual Studio C++ ARM64EC component (Microsoft.VisualStudio.Component.VC.Tools.ARM64EC)'
+    }
+  } else {
+    $missing += 'Visual Studio Installer vswhere.exe (required to detect ARM64EC tools)'
+  }
   if ($missing.Count) {
     throw ('Missing build prerequisites: ' + ($missing -join '; ') +
       '. Install the missing VS 2022 ARM/ARM64/ARM64EC C++ and ATL components and tools, then retry.')

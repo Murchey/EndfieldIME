@@ -140,22 +140,22 @@ if %build_boost% == 1 (
     call build.bat boost
   )
   if errorlevel 1 exit /b 1
-  cd /d %WEASEL_ROOT%
+  cd /d "%WEASEL_ROOT%"
 )
 if %build_rime% == 1 (
   call build.bat rime
   if errorlevel 1 exit /b 1
-  cd /d %WEASEL_ROOT%
+  cd /d "%WEASEL_ROOT%"
 )
 if %build_data% == 1 (
   call build.bat data
   if errorlevel 1 exit /b 1
-  cd /d %WEASEL_ROOT%
+  cd /d "%WEASEL_ROOT%"
 )
 if %build_opencc% == 1 (
   call build.bat opencc
   if errorlevel 1 exit /b 1
-  cd /d %WEASEL_ROOT%
+  cd /d "%WEASEL_ROOT%"
 )
 
 if %build_commands% == 1 (
@@ -223,5 +223,5 @@ goto end
   exit /b 1
   
 :end
-  cd %WEASEL_ROOT%
+  cd /d "%WEASEL_ROOT%"
 
