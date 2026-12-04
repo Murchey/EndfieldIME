@@ -12,11 +12,12 @@ if ($Help) {
   @'
 Usage: build_release.bat [-Builder msbuild|xmake] [-Tag vX.Y.Z[-suffix]]
                          [-RimeTag TAG] [-Prepared] [-Help]
-Runs in a VS 2022 developer shell with x86/x64/ARM/ARM64/ARM64EC tools, Git Bash
-and NSIS. Set BOOST_ROOT to use an existing Boost source tree. Otherwise, the
+Requires VS 2022 x86/x64/ARM/ARM64/ARM64EC tools, Git Bash, NuGet and NSIS.
+The batch wrapper automatically loads the VS environment. Set BOOST_ROOT to
+use an existing Boost source tree. Otherwise, the
 script prepares Boost 1.84.0, Rime dependencies and bundled schema data.
 -Prepared reuses CI's Boost, Rime and data setup without downloading them.
-Artifacts: output/archives/release/<builder>/<version>/
+Artifacts: dist/<version>/
 This script never creates a tag, pushes, uploads or publishes anything.
 '@
   return
@@ -79,12 +80,34 @@ try {
       throw "$tool was not found. Use a VS 2022 developer shell and install Git for Windows."
     }
   }
+  $missing = @()
   if ($Builder -eq 'xmake' -and -not (Get-Command xmake.exe -ErrorAction SilentlyContinue)) {
-    throw 'xmake.exe was not found. Install xmake or select -Builder msbuild.'
+    $missing += 'xmake.exe (required for -Builder xmake)'
   }
   $nsis = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'NSIS/Bin/makensis.exe'
   if (-not (Test-Path -LiteralPath $nsis -PathType Leaf)) {
-    throw 'NSIS is required at %ProgramFiles(x86)%/NSIS/Bin/makensis.exe.'
+    $missing += 'NSIS at %ProgramFiles(x86)%/NSIS/Bin/makensis.exe'
+  }
+  if (-not $Prepared -and -not (Get-Command nuget.exe -ErrorAction SilentlyContinue)) {
+    $missing += 'NuGet CLI (nuget.exe)'
+  }
+  if (-not $env:VCToolsInstallDir) {
+    $missing += 'Visual Studio C++ toolchain environment (VCToolsInstallDir)'
+  } else {
+    foreach ($arch in @('arm', 'arm64')) {
+      $compiler = Join-Path $env:VCToolsInstallDir "bin/Hostx64/$arch/cl.exe"
+      $atl = Join-Path $env:VCToolsInstallDir "atlmfc/lib/$arch/atls.lib"
+      if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
+        $missing += "Visual Studio C++ $arch compiler"
+      }
+      if (-not (Test-Path -LiteralPath $atl -PathType Leaf)) {
+        $missing += "Visual Studio C++ $arch ATL libraries"
+      }
+    }
+  }
+  if ($missing.Count) {
+    throw ('Missing build prerequisites: ' + ($missing -join '; ') +
+      '. Install the missing VS 2022 ARM/ARM64/ARM64EC C++ and ATL components and tools, then retry.')
   }
   Require-File $sevenZip
 
@@ -134,11 +157,12 @@ try {
   . (Join-Path $PSScriptRoot 'Release-Payload.ps1')
   Assert-InstallerListing $listing
 
-  $destination = Join-Path $repo "output/archives/release/$Builder/$($release.ArtifactVersion)"
+  $destination = Join-Path $repo "dist/$($release.ArtifactVersion)"
+  $nameSuffix = if ($Builder -eq "msbuild") { "" } else { "-xmake" }
   New-Item -ItemType Directory -Force -Path $destination | Out-Null
-  $installer = Join-Path $destination "EndfieldIME-$($release.ArtifactVersion)-windows-installer.exe"
+  $installer = Join-Path $destination "EndfieldIME-$($release.ArtifactVersion)$nameSuffix-windows-installer.exe"
   Copy-Item -LiteralPath $source -Destination $installer -Force
-  $symbols = Join-Path $destination "EndfieldIME-$($release.ArtifactVersion)-symbols.7z"
+  $symbols = Join-Path $destination "EndfieldIME-$($release.ArtifactVersion)$nameSuffix-symbols.7z"
   $pdbs = @(Get-ChildItem 'output' -Filter '*.pdb' -Recurse -File | ForEach-Object {
     $_.FullName.Substring((Join-Path $repo 'output').Length + 1)
   })
@@ -150,7 +174,8 @@ try {
     '{0}  {1}' -f (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $file.Name
   }
   # Keep LF line endings so the same manifest works with GNU sha256sum.
-  [IO.File]::WriteAllText((Join-Path $destination 'SHA256SUMS.txt'), (($checksums -join "`n") + "`n"), [Text.Encoding]::ASCII)
+  $checksumName = if ($Builder -eq "msbuild") { "SHA256SUMS.txt" } else { "SHA256SUMS-xmake.txt" }
+  [IO.File]::WriteAllText((Join-Path $destination $checksumName), (($checksums -join "`n") + "`n"), [Text.Encoding]::ASCII)
   Write-Host "Release outputs: $destination"
   if ($env:GITHUB_OUTPUT) {
     Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Value @(

@@ -30,6 +30,7 @@ compile_commands.json
 /output/data/opencc/
 /output/data/*.yaml
 /output/archives
+/dist/
 /include/glog
 /include/rime*.h
 /ipch

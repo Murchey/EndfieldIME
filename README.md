@@ -15,14 +15,14 @@
 
 **手动改版本号请编辑仓库根目录的 [VERSION](<VERSION#L1>)**，只写一行数字版本，例如 `0.18.0`。显式指定的发布标签优先于该文件。
 
-在装有 VS 2022（含 x86/x64、ARM、ARM64、ARM64EC 编译工具及 ATL）、Windows SDK、Git for Windows、NuGet CLI 和 NSIS 的 Developer Command Prompt 中执行：
+安装 VS 2022 C++ Build Tools（含 x86/x64、ARM、ARM64、ARM64EC 编译工具及 ATL）、Windows SDK、Git for Windows、NuGet CLI 和 NSIS 后，在普通命令提示符中执行。脚本会自动加载 VS 开发环境。
 
 ```bat
 build_release.bat
 build_release.bat -Tag v0.18.0
 ```
 
-默认走 MSBuild；安装 xmake 后可指定 `-Builder xmake`。产物在 `output/archives/release/<builder>/<version>/`，包括安装包、调试符号压缩包与 SHA-256 校验清单。本地脚本不会推送或发布。
+默认使用 MSBuild，安装 xmake 后可指定 `-Builder xmake`。产物位于项目根目录的 `dist/<version>/`，包含安装包、调试符号压缩包和 SHA-256 校验清单。未指定标签时，目录名附带当前 Git 提交短哈希。xmake 构建的文件名和校验清单使用 `-xmake` 后缀。
 
 [CI](<.github/workflows/ci.yml>) 在分支或 PR 构建后上传产物；推送如 `v0.18.0` 的版本标签后，[发布工作流](<.github/workflows/release.yml>) 核对产物校验和并创建 GitHub Release 草稿，确认后可手动发布。
 

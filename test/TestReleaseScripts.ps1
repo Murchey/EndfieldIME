@@ -26,6 +26,19 @@ foreach ($tag in @('latest', 'V1.2.3', 'v1.2', 'v01.2.3', 'v1.2.3-rc..1', 'v1.2.
 }
 Assert-Rejected { Get-ReleaseVersion 'v65536.2.3' } 'cannot exceed 65535'
 
+# The packaged files must remain under the project-root dist version directory.
+$driverText = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../scripts/release/Build-Release.ps1') -Raw
+if (-not $driverText.Contains('Join-Path $repo "dist/$($release.ArtifactVersion)"')) {
+  throw 'Release artifacts must be written under dist/<version>.'
+}
+if (-not $driverText.Contains('SHA256SUMS-xmake.txt')) {
+  throw 'Alternative builders must not overwrite the MSBuild checksum file.'
+}
+if (-not $driverText.Contains('$nameSuffix-windows-installer.exe') -or
+    -not $driverText.Contains('$nameSuffix-symbols.7z')) {
+  throw 'Alternative builders need unique installer and symbol names.'
+}
+
 $validListing = @(
   'Path = example-installer.exe', 'Type = Nsis', '----------',
   'Path = $INSTDIR\endfieldime.dll', 'Path = $INSTDIR\endfieldimex64.dll', 'Path = $INSTDIR\endfieldimeARM.dll',
