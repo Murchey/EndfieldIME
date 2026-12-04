@@ -168,23 +168,36 @@ try {
 
   $destination = Join-Path $repo "dist/$($release.ArtifactVersion)"
   $nameSuffix = if ($Builder -eq "msbuild") { "" } else { "-xmake" }
-  New-Item -ItemType Directory -Force -Path $destination | Out-Null
-  $installer = Join-Path $destination "EndfieldIME-$($release.ArtifactVersion)$nameSuffix-windows-installer.exe"
-  Copy-Item -LiteralPath $source -Destination $installer -Force
-  $symbols = Join-Path $destination "EndfieldIME-$($release.ArtifactVersion)$nameSuffix-symbols.7z"
   $pdbs = @(Get-ChildItem 'output' -Filter '*.pdb' -Recurse -File | ForEach-Object {
     $_.FullName.Substring((Join-Path $repo 'output').Length + 1)
   })
   if ($pdbs.Count -eq 0) { throw 'No PDBs were produced by the Release build.' }
-  if (Test-Path -LiteralPath $symbols) { Remove-Item -LiteralPath $symbols -Force }
-  Push-Location (Join-Path $repo 'output')
-  try { Invoke-Checked $sevenZip (@('a', '-t7z', $symbols) + $pdbs) } finally { Pop-Location }
-  $checksums = foreach ($file in @(Get-Item -LiteralPath $installer, $symbols)) {
-    '{0}  {1}' -f (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $file.Name
+  $temporaryRoot = Join-Path $repo 'dist'
+  New-Item -ItemType Directory -Force -Path $temporaryRoot | Out-Null
+  $staging = Join-Path $temporaryRoot ('.staging-' + [guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $staging | Out-Null
+  try {
+    $installerName = "EndfieldIME-$($release.ArtifactVersion)$nameSuffix-windows-installer.exe"
+    $symbolsName = "EndfieldIME-$($release.ArtifactVersion)$nameSuffix-symbols.7z"
+    $checksumName = if ($Builder -eq "msbuild") { "SHA256SUMS.txt" } else { "SHA256SUMS-xmake.txt" }
+    $stagedInstaller = Join-Path $staging $installerName
+    $stagedSymbols = Join-Path $staging $symbolsName
+    Copy-Item -LiteralPath $source -Destination $stagedInstaller
+    Push-Location (Join-Path $repo 'output')
+    try { Invoke-Checked $sevenZip (@('a', '-t7z', $stagedSymbols) + $pdbs) } finally { Pop-Location }
+    $checksums = foreach ($file in @(Get-Item -LiteralPath $stagedInstaller, $stagedSymbols)) {
+      '{0}  {1}' -f (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $file.Name
+    }
+    [IO.File]::WriteAllText((Join-Path $staging $checksumName), (($checksums -join "`n") + "`n"), [Text.Encoding]::ASCII)
+    New-Item -ItemType Directory -Force -Path $destination | Out-Null
+    foreach ($name in @($installerName, $symbolsName, $checksumName)) {
+      Move-Item -LiteralPath (Join-Path $staging $name) -Destination (Join-Path $destination $name) -Force
+    }
+  } finally {
+    if (Test-Path -LiteralPath $staging -PathType Container) { Remove-Item -LiteralPath $staging -Recurse -Force }
   }
-  # Keep LF line endings so the same manifest works with GNU sha256sum.
-  $checksumName = if ($Builder -eq "msbuild") { "SHA256SUMS.txt" } else { "SHA256SUMS-xmake.txt" }
-  [IO.File]::WriteAllText((Join-Path $destination $checksumName), (($checksums -join "`n") + "`n"), [Text.Encoding]::ASCII)
+  $installer = Join-Path $destination $installerName
+  Write-Host "Release outputs: $destination"
   Write-Host "Release outputs: $destination"
   if ($env:GITHUB_OUTPUT) {
     Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Value @(

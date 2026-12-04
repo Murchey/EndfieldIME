@@ -38,6 +38,10 @@ if (-not $driverText.Contains('$nameSuffix-windows-installer.exe') -or
     -not $driverText.Contains('$nameSuffix-symbols.7z')) {
   throw 'Alternative builders need unique installer and symbol names.'
 }
+if (-not $driverText.Contains('$stagedSymbols') -or
+    -not $driverText.Contains('Move-Item -LiteralPath (Join-Path $staging $name)')) {
+  throw 'Release artifacts must be staged before publishing.'
+}
 
 $validListing = @(
   'Path = example-installer.exe', 'Type = Nsis', '----------',
