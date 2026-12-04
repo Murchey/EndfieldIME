@@ -24,7 +24,7 @@ build_release.bat -Tag v0.18.0
 
 默认使用 MSBuild，安装 xmake 后可指定 `-Builder xmake`。产物位于项目根目录的 `dist/<version>/`，包含安装包、调试符号压缩包和 SHA-256 校验清单。未指定标签时，目录名附带当前 Git 提交短哈希。xmake 构建的文件名和校验清单使用 `-xmake` 后缀。
 
-[CI](<.github/workflows/ci.yml>) 在分支或 PR 构建后上传产物；推送如 `v0.18.0` 的版本标签后，[发布工作流](<.github/workflows/release.yml>) 核对产物校验和并创建 GitHub Release 草稿，确认后可手动发布。
+[CI](<.github/workflows/ci.yml>) 不再随每次提交自动运行，可在 Actions 页手动触发；推送如 `v0.18.0` 的版本标签后，[发布工作流](<.github/workflows/release.yml>) 会复用该构建并核对产物校验和，创建 GitHub Release 草稿，确认后可手动发布。
 
 ## 使用与配置
 
