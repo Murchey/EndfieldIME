@@ -2,6 +2,7 @@
 setlocal EnableExtensions DisableDelayedExpansion
 
 if /i "%~1"=="-Help" goto run_build
+if exist "%LOCALAPPDATA%\EndfieldIME\tools\nuget.exe" set "PATH=%LOCALAPPDATA%\EndfieldIME\tools;%PATH%"
 if defined VSCMD_VER goto run_build
 set "_VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 if not exist "%_VSWHERE%" (
