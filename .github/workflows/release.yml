@@ -1,0 +1,77 @@
+name: Windows tag release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+      - '[0-9]*.[0-9]*.[0-9]*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      prerelease: ${{ steps.validate.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate Windows release version
+        id: validate
+        shell: pwsh
+        run: |
+          . ./scripts/release/Release-Version.ps1
+          if ($env:GITHUB_REF_TYPE -ne 'tag') { throw 'Expected a tag.' }
+          $version = Get-ReleaseVersion -Tag $env:GITHUB_REF_NAME
+          "prerelease=$($version.Prerelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+
+  build:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+
+  release:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download this run's verified MSBuild artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: endfieldime-windows-msbuild-${{ github.ref_name }}
+          path: dist
+      - name: Verify release assets and checksums
+        working-directory: dist
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          installer="EndfieldIME-${TAG}-windows-installer.exe"
+          symbols="EndfieldIME-${TAG}-symbols.7z"
+          test -s "$installer"
+          test -s "$symbols"
+          test "$(wc -l < SHA256SUMS.txt)" -eq 2
+          awk '{print $2}' SHA256SUMS.txt | diff - <(printf '%s\n' "$installer" "$symbols")
+          sha256sum --check --strict SHA256SUMS.txt
+      - name: Create draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          extra=()
+          if [[ "$PRERELEASE" == true ]]; then extra+=(--prerelease); fi
+          gh release create "$TAG" --verify-tag --draft --generate-notes \
+            --title "EndfieldIME $TAG" "${extra[@]}" \
+            "dist/EndfieldIME-${TAG}-windows-installer.exe" \
+            "dist/EndfieldIME-${TAG}-symbols.7z" dist/SHA256SUMS.txt

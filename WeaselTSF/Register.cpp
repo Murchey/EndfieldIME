@@ -20,8 +20,8 @@ BOOL RegisterProfiles() {
       CLSID_TF_InputProcessorProfiles, NULL, CLSCTX_ALL));
   WCHAR szProfile[100];
   std::wstring profile{};
-  DWORD dwSize = GetEnvironmentVariable(L"TEXTSERVICE_PROFILE", szProfile,
-                                        ARRAYSIZE(szProfile));
+  DWORD dwSize = GetEnvironmentVariable(L"ENDFIELDIME_TEXTSERVICE_PROFILE",
+                                        szProfile, ARRAYSIZE(szProfile));
   if (dwSize > 0) {
     profile = szProfile;
   }
@@ -36,7 +36,7 @@ BOOL RegisterProfiles() {
 
   const auto text_service_desc = get_weasel_ime_name();
   const WCHAR* text_service_desc_str = text_service_desc.c_str();
-  ULONG text_service_desc_len = text_service_desc.size() * sizeof(wchar_t);
+  ULONG text_service_desc_len = static_cast<ULONG>(text_service_desc.size());
 
   WCHAR achIconFile[MAX_PATH];
   ULONG cchIconFile =
@@ -185,14 +185,15 @@ BOOL RegisterServer() {
 #ifdef _M_ARM64
       {
         // On ARM64 we use ARM64X redirection DLL.
-        // When loaded, weasel.dll will be redirected to weaselARM64.dll on
-        // ARM64 processes, and weaselx64.dll on x64 processes.
+        // When loaded, endfieldime.dll will be redirected to
+        // endfieldimeARM64.dll on ARM64 processes, and endfieldimex64.dll on
+        // x64 processes.
         //
         // But GetModuleFileNameA will return the actual loaded DLL name aka
-        // weaselARM64.dll Rewrite the path to point to the redirector.
+        // endfieldimeARM64.dll Rewrite the path to point to the redirector.
 
         char wrapperPath[MAX_PATH];
-        StringCbCatA(achFileName, MAX_PATH, "\\..\\weasel.dll");
+        StringCbCatA(achFileName, MAX_PATH, "\\..\\endfieldime.dll");
         GetFullPathNameA(achFileName, MAX_PATH, wrapperPath, NULL);
         memcpy(achFileName, wrapperPath, MAX_PATH);
       }

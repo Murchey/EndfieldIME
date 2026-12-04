@@ -1,10 +1,12 @@
-﻿#include "stdafx.h"
+#include "stdafx.h"
 #include "WeaselDeployer.h"
 #include "Configurator.h"
 #include "SwitcherSettingsDialog.h"
 #include "UIStyleSettings.h"
 #include "UIStyleSettingsDialog.h"
 #include "DictManagementDialog.h"
+#include "EndfieldAppearanceDialog.h"
+#include "ManagementCenter.h"
 #include <WeaselConstants.h>
 #include <WeaselIPC.h>
 #include <WeaselIPCData.h>
@@ -72,11 +74,10 @@ void Configurator::Initialize() {
   weasel_traits.shared_data_dir = shared_dir.c_str();
   weasel_traits.user_data_dir = user_dir.c_str();
   weasel_traits.prebuilt_data_dir = weasel_traits.shared_data_dir;
-  std::string distribution_name = wtou8(get_weasel_ime_name());
-  weasel_traits.distribution_name = distribution_name.c_str();
+  weasel_traits.distribution_name = WEASEL_DISTRIBUTION_NAME;
   weasel_traits.distribution_code_name = WEASEL_CODE_NAME;
   weasel_traits.distribution_version = WEASEL_PRODUCT_VERSION;
-  weasel_traits.app_name = "rime.weasel";
+  weasel_traits.app_name = WEASEL_RIME_APP_NAME;
   std::string log_dir = WeaselLogPath().u8string();
   weasel_traits.log_dir = log_dir.c_str();
   RimeApi* rime_api = rime_get_api();
@@ -147,10 +148,134 @@ int Configurator::Run(bool installing) {
   return 0;
 }
 
+namespace {
+// Exclude the input service from Rime mutations, then release the marker before
+// asking it to reinitialize. The deployer process holds its own outer mutex.
+class MaintenanceScope {
+ public:
+  MaintenanceScope() {
+    marker_ = CreateMutexW(nullptr, TRUE, WEASEL_DEPLOYER_MUTEX);
+    if (!marker_ || GetLastError() == ERROR_ALREADY_EXISTS) {
+      if (marker_)
+        CloseHandle(marker_);
+      marker_ = nullptr;
+      return;
+    }
+    const bool server_present =
+        FindWindowW(WEASEL_IPC_WINDOW, nullptr) != nullptr;
+    connected_ = client_.Connect();
+    if (connected_)
+      ready_ = client_.StartMaintenance();
+    else
+      ready_ = !server_present;
+  }
+  ~MaintenanceScope() { Finish(); }
+  bool ready() const { return ready_; }
+  bool Finish() {
+    if (!marker_)
+      return true;
+    CloseHandle(marker_);
+    marker_ = nullptr;
+    if (!connected_)
+      return true;
+    return (client_.Connect() && client_.EndMaintenance());
+  }
+
+ private:
+  weasel::Client client_;
+  HANDLE marker_ = nullptr;
+  bool connected_ = false;
+  bool ready_ = false;
+};
+
+bool DeployRimeWorkspace() {
+  auto* rime = rime_get_api();
+  return rime->deploy() &&
+         rime->deploy_config_file("weasel.yaml", "config_version");
+}
+
+int RunManagementTransaction(const std::function<int()>& operation,
+                             const std::function<void()>& rollback) {
+  MaintenanceScope maintenance;
+  if (!maintenance.ready())
+    return 1;
+  bool attempted_deploy = false;
+  int result = 1;
+  try {
+    if (operation() == 0) {
+      attempted_deploy = true;
+      result = DeployRimeWorkspace() ? 0 : 1;
+    }
+  } catch (...) {
+    LOG(ERROR) << "EndfieldIME configuration transaction failed.";
+  }
+  if (result != 0) {
+    try {
+      rollback();
+      if (attempted_deploy && !DeployRimeWorkspace())
+        LOG(ERROR) << "Could not redeploy after restoring user configuration.";
+    } catch (...) {
+      LOG(ERROR) << "EndfieldIME could not recover all configuration files.";
+    }
+  }
+  if (!maintenance.Finish())
+    MessageBoxW(nullptr, L"输入服务未确认恢复，请重新启动 EndfieldIME。",
+                WEASEL_PRODUCT_NAME, MB_OK | MB_ICONWARNING);
+  return result;
+}
+}  // namespace
+
+int Configurator::Manage() {
+  weasel::deployer::ManagementCenterCallbacks callbacks;
+  callbacks.user_data_dir = WeaselUserDataPath();
+  callbacks.shared_data_dir = WeaselSharedDataPath();
+  callbacks.run_maintenance = RunManagementTransaction;
+  callbacks.open_appearance = [this] { return Appearance(); };
+  callbacks.open_classic_settings = [this] { return Run(false); };
+  callbacks.open_dictionary_manager = [this] { return DictManagement(); };
+  return weasel::deployer::ShowManagementCenter(nullptr, callbacks) == -1 ? 1
+                                                                          : 0;
+}
+
+int Configurator::Appearance() {
+  auto* api = GetLeversApi();
+  if (!api)
+    return 1;
+  UIStyleSettings settings;
+  if (!settings.settings() || !api->load_settings(settings.settings()))
+    return 1;
+  weasel::UIStyle light, dark;
+  if (!settings.LoadPreviewStyle(&light))
+    return 1;
+  dark = light;
+  const auto dark_scheme = settings.GetDarkColorScheme();
+  if (!dark_scheme.empty()) {
+    settings.SelectColorScheme(dark_scheme);
+    settings.LoadPreviewStyle(&dark);
+  }
+  const auto original = weasel::LoadEndfieldAppearance();
+  EndfieldAppearanceDialog dialog(light, dark, original);
+  const auto choice = dialog.DoModal(GetActiveWindow());
+  if (choice != IDOK)
+    return choice == -1 ? 1 : 0;
+  MaintenanceScope maintenance;
+  if (!maintenance.ready() ||
+      !weasel::SaveEndfieldAppearance(dialog.appearance())) {
+    MessageBoxW(GetActiveWindow(), L"无法保存外观。请等待部署完成后重试。",
+                WEASEL_PRODUCT_NAME, MB_OK | MB_ICONERROR);
+    return 1;
+  }
+  if (!maintenance.Finish()) {
+    MessageBoxW(GetActiveWindow(), L"外观已保存。请重新启动输入服务以应用。",
+                WEASEL_PRODUCT_NAME, MB_OK | MB_ICONINFORMATION);
+  }
+  return 0;
+}
+
 int Configurator::UpdateWorkspace(bool report_errors) {
-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
+  HANDLE hMutex = CreateMutex(NULL, TRUE, WEASEL_DEPLOYER_MUTEX);
   if (!hMutex) {
-    LOG(ERROR) << "Error creating WeaselDeployerMutex.";
+    LOG(ERROR) << "Error creating EndfieldIMEDeployerMutex.";
     return 1;
   }
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -172,27 +297,20 @@ int Configurator::UpdateWorkspace(bool report_errors) {
     client.StartMaintenance();
   }
 
-  {
-    RimeApi* rime = rime_get_api();
-    // initialize default config, preset schemas
-    rime->deploy();
-    // initialize weasel config
-    rime->deploy_config_file("weasel.yaml", "config_version");
-  }
+  const bool deployed = DeployRimeWorkspace();
 
-  CloseHandle(hMutex);  // should be closed before resuming service.
-
-  if (client.Connect()) {
-    LOG(INFO) << "Resuming service.";
-    client.EndMaintenance();
-  }
-  return 0;
+  CloseHandle(hMutex);  // release the marker before EndMaintenance.
+  const bool resumed = !client.Connect() || client.EndMaintenance();
+  if (!resumed)
+    MessageBoxW(nullptr, L"输入服务未确认恢复，请重新启动 EndfieldIME。",
+                WEASEL_PRODUCT_NAME, MB_OK | MB_ICONWARNING);
+  return deployed && resumed ? 0 : 1;
 }
 
 int Configurator::DictManagement() {
-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
+  HANDLE hMutex = CreateMutex(NULL, TRUE, WEASEL_DEPLOYER_MUTEX);
   if (!hMutex) {
-    LOG(ERROR) << "Error creating WeaselDeployerMutex.";
+    LOG(ERROR) << "Error creating EndfieldIMEDeployerMutex.";
     return 1;
   }
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -253,9 +371,9 @@ int Configurator::DictManagement(const std::vector<std::wstring>& args) {
     return kDictCliUsageError;
   }
 
-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
+  HANDLE hMutex = CreateMutex(NULL, TRUE, WEASEL_DEPLOYER_MUTEX);
   if (!hMutex) {
-    LOG(ERROR) << "Error creating WeaselDeployerMutex.";
+    LOG(ERROR) << "Error creating EndfieldIMEDeployerMutex.";
     return 1;
   }
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -342,42 +460,18 @@ int Configurator::DictManagement(const std::vector<std::wstring>& args) {
 }
 
 int Configurator::SyncUserData() {
-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
-  if (!hMutex) {
-    LOG(ERROR) << "Error creating WeaselDeployerMutex.";
-    return 1;
-  }
-  if (GetLastError() == ERROR_ALREADY_EXISTS) {
-    LOG(WARNING) << "another deployer process is running; aborting operation.";
-    CloseHandle(hMutex);
-    // MessageBox(NULL, L"正在執行另一項部署任務，請稍候再試。", L"【小狼毫】",
-    // MB_OK | MB_ICONINFORMATION);
+  MaintenanceScope maintenance;
+  if (!maintenance.ready()) {
     MSG_BY_IDS(IDS_STR_DEPLOYING_WAIT, IDS_STR_WEASEL,
                MB_OK | MB_ICONINFORMATION);
     return 1;
   }
-
-  weasel::Client client;
-  if (client.Connect()) {
-    LOG(INFO) << "Turning WeaselServer into maintenance mode.";
-    client.StartMaintenance();
-  }
-
-  {
-    RimeApi* rime = rime_get_api();
-    if (!rime->sync_user_data()) {
-      LOG(ERROR) << "Error synching user data.";
-      CloseHandle(hMutex);
-      return 1;
-    }
+  auto* rime = rime_get_api();
+  const bool syncing = rime->sync_user_data();
+  if (syncing)
     rime->join_maintenance_thread();
-  }
-
-  CloseHandle(hMutex);  // should be closed before resuming service.
-
-  if (client.Connect()) {
-    LOG(INFO) << "Resuming service.";
-    client.EndMaintenance();
-  }
-  return 0;
+  else
+    LOG(ERROR) << "Could not sync EndfieldIME user data.";
+  const bool resumed = maintenance.Finish();
+  return syncing && resumed ? 0 : 1;
 }

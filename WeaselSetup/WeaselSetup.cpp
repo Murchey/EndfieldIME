@@ -55,12 +55,11 @@ static std::wstring install_dir() {
   return dir;
 }
 
-static int CustomInstall(bool installing) {
+static int CustomInstall(bool installing, bool silent = false) {
   std::wstring profile = L"hans";
-  bool silent = false;
   std::wstring user_dir;
 
-  const WCHAR KEY[] = L"Software\\Rime\\Weasel";
+  const WCHAR KEY[] = WEASEL_REG_KEY;
   HKEY hKey;
   LSTATUS ret = RegOpenKey(HKEY_CURRENT_USER, KEY, &hKey);
   if (ret == ERROR_SUCCESS) {
@@ -110,9 +109,9 @@ static int CustomInstall(bool installing) {
       return 1;
 
   if (user_dir.empty()) {
-    // default user dir %APPDATA%\Rime
+    // default user dir %APPDATA%\EndfieldIME
     WCHAR _path[MAX_PATH] = {0};
-    ExpandEnvironmentStringsW(L"%APPDATA%\\Rime", _path, _countof(_path));
+    ExpandEnvironmentStringsW(WEASEL_DEFAULT_USER_DIR, _path, _countof(_path));
     user_dir = std::wstring(_path);
   }
   ret = SetRegKeyValue(HKEY_CURRENT_USER, KEY, L"RimeUserDir", user_dir.c_str(),
@@ -140,11 +139,10 @@ static int CustomInstall(bool installing) {
   if (_has_installed) {
     std::wstring dir(install_dir());
     std::thread th([dir]() {
-      ShellExecuteW(NULL, NULL, (dir + L"\\WeaselServer.exe").c_str(), L"/q",
-                    NULL, SW_SHOWNORMAL);
+      const std::wstring server = dir + L"\\" WEASEL_SERVER_EXE;
+      ShellExecuteW(NULL, NULL, server.c_str(), L"/q", NULL, SW_SHOWNORMAL);
       Sleep(500);
-      ShellExecuteW(NULL, NULL, (dir + L"\\WeaselServer.exe").c_str(), L"",
-                    NULL, SW_SHOWNORMAL);
+      ShellExecuteW(NULL, NULL, server.c_str(), L"", NULL, SW_SHOWNORMAL);
       Sleep(500);
       ShellExecuteW(NULL, NULL, (dir + L"\\WeaselDeployer.exe").c_str(),
                     L"/deploy", NULL, SW_HIDE);
@@ -170,22 +168,24 @@ static int Run(LPTSTR lpCmdLine) {
     WCHAR msg[1024] = {0};
     if (LoadString(GetModuleHandle(NULL), IDS_STR_HELP, msg,
                    sizeof(msg) / sizeof(TCHAR))) {
-      MessageBox(NULL, msg, L"WeaselSetup", MB_ICONINFORMATION | MB_OK);
+      MessageBox(NULL, msg, L"EndfieldIME Setup", MB_ICONINFORMATION | MB_OK);
     } else {
       MessageBox(
           NULL,
           L"Usage: WeaselSetup.exe [options]\n"
           L"/? or /help    - Show this help message\n"
-          L"/u             - Uninstall Weasel\n"
-          L"/i             - Install Weasel\n"
-          L"/s             - Install Weasel (Simplified Chinese)\n"
-          L"/t             - Install Weasel (Traditional Chinese)\n"
-          L"/hk            - Install Weasel (Traditional Chinese, Hong Kong)\n"
-          L"/mc            - Install Weasel (Traditional Chinese, Macao)\n"
-          L"/sg            - Install Weasel (Simplified Chinese, Singapore)\n"
-          L"/ls            - Set Weasel language to Simplified Chinese\n"
-          L"/lt            - Set Weasel language to Traditional Chinese\n"
-          L"/le            - Set Weasel language to English\n"
+          L"/u             - Uninstall EndfieldIME\n"
+          L"/i             - Install EndfieldIME\n"
+          L"/s             - Install EndfieldIME (Simplified Chinese)\n"
+          L"/t             - Install EndfieldIME (Traditional Chinese)\n"
+          L"/hk            - Install EndfieldIME (Traditional Chinese, Hong "
+          L"Kong)\n"
+          L"/mc            - Install EndfieldIME (Traditional Chinese, Macao)\n"
+          L"/sg            - Install EndfieldIME (Simplified Chinese, "
+          L"Singapore)\n"
+          L"/ls            - Set EndfieldIME language to Simplified Chinese\n"
+          L"/lt            - Set EndfieldIME language to Traditional Chinese\n"
+          L"/le            - Set EndfieldIME language to English\n"
           L"/eu            - Enable automatic update check\n"
           L"/du            - Disable automatic update check\n"
           L"/toggleime     - Toggle IME on open/close(ctrl+space)\n"
@@ -193,7 +193,7 @@ static int Run(LPTSTR lpCmdLine) {
           L"/testing       - Set update channel to testing\n"
           L"/release       - Set update channel to release\n"
           L"/userdir:<dir> - Set user directory\n",
-          L"WeaselSetup", MB_ICONINFORMATION | MB_OK);
+          L"EndfieldIME Setup", MB_ICONINFORMATION | MB_OK);
     }
     return 0;
   }
@@ -206,45 +206,39 @@ static int Run(LPTSTR lpCmdLine) {
   }
 
   if (auto res = GetParamByPrefix(lpCmdLine, L"/userdir:")) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
-                          L"RimeUserDir", res, REG_SZ);
+    return SetRegKeyValue(HKEY_CURRENT_USER, WEASEL_REG_KEY, L"RimeUserDir",
+                          res, REG_SZ);
   }
 
   if (!wcscmp(L"/ls", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
-                          L"Language", L"chs", REG_SZ);
+    return SetRegKeyValue(HKEY_CURRENT_USER, WEASEL_REG_KEY, L"Language",
+                          L"chs", REG_SZ);
   } else if (!wcscmp(L"/lt", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
-                          L"Language", L"cht", REG_SZ);
+    return SetRegKeyValue(HKEY_CURRENT_USER, WEASEL_REG_KEY, L"Language",
+                          L"cht", REG_SZ);
   } else if (!wcscmp(L"/le", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
-                          L"Language", L"eng", REG_SZ);
+    return SetRegKeyValue(HKEY_CURRENT_USER, WEASEL_REG_KEY, L"Language",
+                          L"eng", REG_SZ);
   }
 
-  if (!wcscmp(L"/eu", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel\\Updates",
-                          L"CheckForUpdates", L"1", REG_SZ);
-  }
-  if (!wcscmp(L"/du", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel\\Updates",
-                          L"CheckForUpdates", L"0", REG_SZ);
+  if (!wcscmp(L"/eu", lpCmdLine) || !wcscmp(L"/du", lpCmdLine)) {
+    const bool enable = !wcscmp(L"/eu", lpCmdLine);
+    return SetRegKeyValue(HKEY_CURRENT_USER, WEASEL_UPDATE_REG_PATH_W,
+                          L"CheckForUpdates", enable ? L"1" : L"0", REG_SZ);
   }
 
   if (!wcscmp(L"/toggleime", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
+    return SetRegKeyValue(HKEY_CURRENT_USER, WEASEL_REG_KEY,
                           L"ToggleImeOnOpenClose", L"yes", REG_SZ);
   }
   if (!wcscmp(L"/toggleascii", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
+    return SetRegKeyValue(HKEY_CURRENT_USER, WEASEL_REG_KEY,
                           L"ToggleImeOnOpenClose", L"no", REG_SZ);
   }
-  if (!wcscmp(L"/testing", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
-                          L"UpdateChannel", L"testing", REG_SZ);
-  }
-  if (!wcscmp(L"/release", lpCmdLine)) {
-    return SetRegKeyValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
-                          L"UpdateChannel", L"release", REG_SZ);
+  if (!wcscmp(L"/testing", lpCmdLine) || !wcscmp(L"/release", lpCmdLine)) {
+    const bool testing = !wcscmp(L"/testing", lpCmdLine);
+    return SetRegKeyValue(HKEY_CURRENT_USER, WEASEL_REG_KEY, L"UpdateChannel",
+                          testing ? L"testing" : L"release", REG_SZ);
   }
 
   if (!IsProcAdmin()) {
@@ -266,8 +260,9 @@ static int Run(LPTSTR lpCmdLine) {
   bool singapore = !wcscmp(L"/sg", lpCmdLine);
   if (singapore)
     return install(L"singapore", silent);
-  bool installing = !wcscmp(L"/i", lpCmdLine);
-  return CustomInstall(installing);
+  const bool silent_install = !wcscmp(L"/si", lpCmdLine);
+  const bool installing = silent_install || !wcscmp(L"/i", lpCmdLine);
+  return CustomInstall(installing, silent_install);
 }
 
 // https://learn.microsoft.com/zh-cn/windows/win32/api/securitybaseapi/nf-securitybaseapi-checktokenmembership

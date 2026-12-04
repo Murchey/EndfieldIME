@@ -3,6 +3,7 @@
 
 #include "stdafx.h"
 #include <WeaselConstants.h>
+#include <EndfieldTSFIdentity.h>
 
 #define TEXTSERVICE_LANGID_HANT \
   MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL)
@@ -27,10 +28,6 @@ extern HINSTANCE g_hInst;
 extern LONG g_cRefDll;
 
 extern CRITICAL_SECTION g_cs;
-
-extern const CLSID c_clsidTextService;
-
-extern const GUID c_guidProfile;
 
 extern const GUID c_guidLangBarItemButton;
 

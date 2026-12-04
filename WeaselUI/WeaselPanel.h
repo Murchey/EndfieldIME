@@ -42,6 +42,8 @@ class WeaselPanel {
   void RedrawWindow() { InvalidateRect(m_hWnd, nullptr, true); }
   void _CreateLayout();
   bool _DrawPreedit(const Text& text, bool isPreedit);
+  void _DrawEndfieldContours();
+  bool _DrawEndfieldSelection(const CRect& rect, uint32_t color);
   bool _DrawCandidates();
   bool _ResizeWindow();
   void _Reposition(bool adj = false);

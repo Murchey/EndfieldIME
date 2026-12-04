@@ -14,6 +14,16 @@ void Styler::Store(weasel::Deserializer::KeyType const& key,
     return;
 
   UIStyle& sty = *m_pTarget->p_style;
+  if (key[0] == L"appearance") {
+    if (key.size() == 2 && key[1] == L"v1" &&
+        (value == L"0" || value == L"1" || value == L"2")) {
+      sty.endfield_theme = value != L"0";
+      sty.endfield_contours = value == L"2";
+    }
+    return;
+  }
+  sty.endfield_theme = 0;
+  sty.endfield_contours = false;
   std::wstringstream ss(value);
   boost::archive::text_wiarchive ia(ss);
 

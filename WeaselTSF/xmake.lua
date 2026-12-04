@@ -7,13 +7,13 @@ target("WeaselTSF")
   add_cxflags("/GL-", {force = true})
   local fname = ''
   if is_arch("x86") then
-    fname = "weasel.dll"
+    fname = "endfieldime.dll"
   elseif is_arch("x64") then
-    fname = "weaselx64.dll"
+    fname = "endfieldimex64.dll"
   elseif is_arch("arm") then
-    fname = "weaselARM.dll"
+    fname = "endfieldimeARM.dll"
   elseif is_arch("arm64") then
-    fname = "weaselARM64.dll"
+    fname = "endfieldimeARM64.dll"
   end
   set_filename(fname)
 
@@ -28,6 +28,6 @@ target("WeaselTSF")
   end)
 
   after_build(function(target)
-    os.cp(path.join(target:targetdir(), "weasel*.dll"), "$(projectdir)/output")
-    os.cp(path.join(target:targetdir(), "weasel*.pdb"), "$(projectdir)/output")
+    os.cp(path.join(target:targetdir(), "endfieldime*.dll"), "$(projectdir)/output")
+    os.cp(path.join(target:targetdir(), "endfieldime*.pdb"), "$(projectdir)/output")
   end)

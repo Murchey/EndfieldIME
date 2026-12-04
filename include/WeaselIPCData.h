@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <string>
 #include <vector>
@@ -296,6 +296,11 @@ struct UIStyle {
   int baseline;
   int linespacing;
 
+  // Optional Endfield appearance extension, delivered by the independent
+  // appearance IPC action so the legacy style archive layout stays unchanged.
+  int endfield_theme;
+  bool endfield_contours;
+
   UIStyle()
       : font_face(),
         label_font_face(),
@@ -366,7 +371,9 @@ struct UIStyle {
         nextpage_color(0),
         baseline(0),
         linespacing(0),
-        client_caps(0) {}
+        client_caps(0),
+        endfield_theme(0),
+        endfield_contours(false) {}
   bool operator!=(const UIStyle& st) {
     return (
         align_type != st.align_type || antialias_mode != st.antialias_mode ||

@@ -21,6 +21,7 @@ void Deserializer::Initialize(ResponseParser* pTarget) {
     Define(L"status", StatusUpdater::Create);
     Define(L"config", Configurator::Create);
     Define(L"style", Styler::Create);
+    Define(L"appearance", Styler::Create);
   }
 
   // loaded by default

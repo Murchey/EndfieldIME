@@ -1,2 +1,2 @@
-cd "%~dp0"
-start "" WeaselServer.exe
+@echo off
+start "" "%~dp0EndfieldIMEServer.exe"

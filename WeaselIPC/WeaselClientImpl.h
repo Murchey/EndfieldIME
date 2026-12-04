@@ -14,8 +14,8 @@ class ClientImpl {
   void ShutdownServer();
   void StartSession();
   void EndSession();
-  void StartMaintenance();
-  void EndMaintenance();
+  bool StartMaintenance();
+  bool EndMaintenance();
   bool Echo();
   bool ProcessKeyEvent(KeyEvent const& keyEvent);
   bool CommitComposition();

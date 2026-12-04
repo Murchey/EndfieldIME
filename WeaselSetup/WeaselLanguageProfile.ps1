@@ -78,7 +78,7 @@ $legacyLayouts = @(Get-ChildItem `
   Where-Object {
     $imeFile = $_.GetValue('Ime File')
     $_.PSChildName -match '^[0-9a-f]{8}$' -and
-    $imeFile -is [string] -and $imeFile -ieq 'weasel.ime'
+    $imeFile -is [string] -and $imeFile -ieq 'endfieldime.ime'
   })
 $legacyIds = @($legacyLayouts | ForEach-Object { $_.PSChildName })
 $substitutesPath = 'Registry::HKEY_CURRENT_USER\Keyboard Layout\Substitutes'
@@ -90,7 +90,9 @@ if ($legacyIds.Count -and (Test-Path $substitutesPath)) {
     })
   $legacyIds += $aliases
 }
-$defaultTip = if ($legacyLayouts.Count) { (Get-WinDefaultInputMethodOverride).InputMethodTip }
+$defaultTip = if ($Uninstall -or $legacyLayouts.Count) {
+  (Get-WinDefaultInputMethodOverride).InputMethodTip
+}
 $languageList = Get-WinUserLanguageList
 $result = Update-WeaselLanguageList $languageList $Tip `
   -Remove:$Uninstall -LegacyLayouts $legacyIds
@@ -101,14 +103,19 @@ if ($result) {
   Set-WinUserLanguageList -LanguageList $languageList -Force
 }
 
-# Migrate this user's input methods; other accounts may still use the shared IMM.
+if ($Uninstall -and $defaultTip -and
+    ($defaultTip -split ':', 2)[1] -ieq ($Tip -split ':', 2)[1]) {
+  Set-WinDefaultInputMethodOverride
+}
+
+# Migrate this user's EndfieldIME legacy IMM; leave upstream Weasel untouched.
 if ($legacyLayouts.Count) {
   if (-not $Uninstall) {
     $updatedList = Get-WinUserLanguageList
     foreach ($language in $languageList) {
       $actual = @($updatedList | Where-Object { $_.LanguageTag -ieq $language.LanguageTag })
       if (($actual.InputMethodTips -join ',') -ine ($language.InputMethodTips -join ',')) {
-        throw 'Input methods changed unexpectedly while migrating the legacy Weasel installation.'
+        throw 'Input methods changed unexpectedly while migrating the legacy EndfieldIME installation.'
       }
     }
   }

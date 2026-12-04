@@ -1,4 +1,6 @@
 #include "WeaselPanel.h"
+#include "EndfieldContours.h"
+#include <EndfieldAppearance.h>
 #include "FullScreenLayout.h"
 #include "HorizontalLayout.h"
 #include "VHorizontalLayout.h"
@@ -490,6 +492,8 @@ void WeaselPanel::DoPaint() {
     CRect& arc = m_layout->GetAuxiliaryRect();
     // if vertical auto reverse triggered
     _UpdateOffsetY(arc, prc);
+    if (should_draw_background)
+      _DrawEndfieldContours();
     if (!m_layout->IsInlinePreedit() && !m_ctx.preedit.empty()) {
       _DrawPreedit(m_ctx.preedit, true);
     }
@@ -720,7 +724,12 @@ bool WeaselPanel::_DrawCandidates() {
                              : m_style.candidate_back_color;
     int border_color = hilited ? m_style.hilited_candidate_border_color
                                : m_style.candidate_border_color;
-    hilitefunc(i, back_color, 0, border_color, m_style.border);
+    // Only the actionable selected candidate gets the Endfield cut. Keep
+    // the existing text positions and hit target independent of the shape.
+    const auto rect = _GetInflatedCandRect(i);
+    if (!hilited || !m_style.endfield_theme || COLORTRANSPARENT(back_color) ||
+        !_DrawEndfieldSelection(rect, back_color))
+      hilitefunc(i, back_color, 0, border_color, m_style.border);
     if (i >= 0 && i < (int)labels.size()) {
       auto rc = m_layout->GetCandidateLabelRect(i);
       auto label = FormatCandidateLabel(labels[i].str,
@@ -787,6 +796,106 @@ bool WeaselPanel::_DrawCandidates() {
     }
   }
   return drawn;
+}
+
+bool WeaselPanel::_DrawEndfieldSelection(const CRect& rect, uint32_t color) {
+  const int cut = MIN(rect.Width() / 4, rect.Height() / 4, DPI_SCALE(5),
+                      DPI_SCALE(m_style.hilite_padding_x) +
+                          DPI_SCALE(m_style.hilite_padding_y));
+  return cut >= 2 && SUCCEEDED(m_pD2D->FillCutCornerRect(rect, color, cut));
+}
+
+void WeaselPanel::_DrawEndfieldContours() {
+  if (!m_style.endfield_contours || !m_candidateCount || !m_pD2D->pTextFormat ||
+      m_pD2D->pTextFormat->GetFontSize() <
+          kContourMinPoint * m_pD2D->m_dpiScaleFontPoint)
+    return;
+
+  const auto dpi = m_pD2D->m_dpiScaleLayout;
+  CRect bounds = m_layout->GetContentRect();
+  bounds.DeflateRect(MAX(2, DPI_SCALE(m_style.border) + 1),
+                     MAX(2, DPI_SCALE(m_style.border) + 1));
+  if (bounds.Width() < 56 * dpi || bounds.Height() < 24 * dpi)
+    return;
+  auto* dc = m_pD2D->dc.Get();
+  D2D1_MATRIX_3X2_F old_transform;
+  dc->GetTransform(&old_transform);
+  const auto width = MIN((float)bounds.Width() * 0.30f, 108.0f * dpi);
+  const auto height = MIN((float)bounds.Height() * 0.55f, 76.0f * dpi);
+  const int gutter = MAX(3, DPI_SCALE(4));
+  const auto content = D2D1::RectF(float(bounds.left), float(bounds.top),
+                                   float(bounds.right), float(bounds.bottom));
+  dc->PushAxisAlignedClip(content, D2D1_ANTIALIAS_MODE_ALIASED);
+  // Mask the foreground with the exact layout rectangles, including reverse
+  // offsets. The few curve paths and the shared brush are never decoded here.
+  m_pD2D->SetBrushColor((m_style.text_color & 0x00ffffffu) | 0x17000000u);
+  for (size_t i = 0; i < 2; ++i) {
+    auto& geometry = m_pD2D->contourPaths[i];
+    if (!geometry && FAILED(CreateEndfieldContour(m_pD2D->d2Factory.Get(), i,
+                                                  geometry.GetAddressOf())))
+      continue;
+    const float x = i == 0 ? bounds.right - width : float(bounds.left);
+    const float y = i == 0 ? float(bounds.top) : bounds.bottom - height;
+    // Only keep portions outside the bounding boxes of real text or controls.
+    // Each patch starts in the outer corner; clipping leaves the corner texture
+    // visible when the candidate list has space, without changing its layout.
+    CRect occupied;
+    occupied.SetRectEmpty();
+    auto include = [&](CRect rect, int dy = 0) {
+      if (rect.IsRectEmpty())
+        return;
+      rect.OffsetRect(0, dy);
+      rect.InflateRect(gutter, gutter);
+      CRect intersection;
+      const CRect patch(int(x), int(y), int(x + width + 1),
+                        int(y + height + 1));
+      if (intersection.IntersectRect(rect, patch))
+        occupied.UnionRect(occupied, intersection);
+    };
+    if (!m_layout->IsInlinePreedit() && !m_ctx.preedit.empty())
+      include(m_layout->GetPreeditRect(), m_istorepos ? m_offsety_preedit : 0);
+    if (!m_ctx.aux.empty())
+      include(m_layout->GetAuxiliaryRect(), m_istorepos ? m_offsety_aux : 0);
+    if (m_layout->ShouldDisplayStatusIcon())
+      include(m_layout->GetStatusIconRect(),
+              m_istorepos ? m_offsety_preedit : 0);
+    const int preedit_y = m_istorepos ? m_offsety_preedit : 0;
+    include(m_layout->GetPrepageRect(), preedit_y);
+    include(m_layout->GetNextpageRect(), preedit_y);
+    for (int n = 0; n < m_candidateCount; ++n) {
+      const int dy = m_istorepos ? m_offsetys[n] : 0;
+      include(m_layout->GetCandidateTextRect(n), dy);
+      include(m_layout->GetCandidateLabelRect(n), dy);
+      include(m_layout->GetCandidateCommentRect(n), dy);
+    }
+    const auto draw = [&](const D2D1_RECT_F& clip) {
+      if (clip.right - clip.left < dpi || clip.bottom - clip.top < dpi)
+        return;
+      dc->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
+      // Uniform scaling keeps the stroke width independent of patch shape.
+      const float scale = MAX(width, height) / 100.0f;
+      const auto transform =
+          i == 0 ? D2D1::Matrix3x2F::Scale(-scale, scale) *
+                       D2D1::Matrix3x2F::Translation(x + width, y)
+                 : D2D1::Matrix3x2F::Scale(scale, -scale) *
+                       D2D1::Matrix3x2F::Translation(x, y + height);
+      dc->SetTransform(transform);
+      dc->DrawGeometry(geometry.Get(), m_pD2D->m_pBrush.Get(), dpi / scale);
+      dc->SetTransform(old_transform);
+      dc->PopAxisAlignedClip();
+    };
+    if (occupied.IsRectEmpty()) {
+      draw(D2D1::RectF(x, y, x + width, y + height));
+    } else {
+      draw(D2D1::RectF(x, y, x + width, float(occupied.top)));
+      draw(D2D1::RectF(x, float(occupied.bottom), x + width, y + height));
+      draw(D2D1::RectF(x, float(occupied.top), float(occupied.left),
+                       float(occupied.bottom)));
+      draw(D2D1::RectF(float(occupied.right), float(occupied.top), x + width,
+                       float(occupied.bottom)));
+    }
+  }
+  dc->PopAxisAlignedClip();
 }
 
 void WeaselPanel::_TextOut(CRect& rc,

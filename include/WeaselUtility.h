@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include <WeaselConstants.h>
 #include <atomic>
 #include <filesystem>
 #include <string>
@@ -38,7 +39,7 @@ std::filesystem::path WeaselUserDataPath();
 inline fs::path WeaselLogPath() {
   WCHAR _path[MAX_PATH] = {0};
   // default location
-  ExpandEnvironmentStringsW(L"%TEMP%\\rime.weasel", _path, _countof(_path));
+  ExpandEnvironmentStringsW(WEASEL_LOG_DIR, _path, _countof(_path));
   fs::path path = fs::path(_path);
   if (!fs::exists(path)) {
     fs::create_directories(path);
@@ -188,28 +189,24 @@ inline std::basic_string<CharT> unescape_string(
 std::string GetCustomResource(const char* name, const char* type);
 
 inline std::wstring get_weasel_ime_name() {
-  LANGID langId = GetUserDefaultUILanguage();
-
-  if (langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL) ||
-      langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED) ||
-      langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_HONGKONG) ||
-      langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SINGAPORE) ||
-      langId == MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_MACAU)) {
-    return L"小狼毫";
-  } else {
-    return L"Weasel";
+  switch (PRIMARYLANGID(GetUserDefaultUILanguage())) {
+    case LANG_CHINESE:
+      return L"EndfieldIME · 终末地输入法";
+    default:
+      return WEASEL_PRODUCT_NAME;
   }
 }
 
 inline LONG RegGetStringValue(HKEY key,
                               LPCWSTR lpSubKey,
                               LPCWSTR lpValue,
-                              std::wstring& value) {
-  TCHAR szValue[MAX_PATH];
-  DWORD dwBufLen = MAX_PATH;
+                              std::wstring& value,
+                              DWORD view = 0) {
+  WCHAR szValue[MAX_PATH];
+  DWORD dwBufLen = sizeof(szValue);
 
-  LONG lRes = RegGetValue(key, lpSubKey, lpValue, RRF_RT_REG_SZ, NULL, szValue,
-                          &dwBufLen);
+  LONG lRes = RegGetValueW(key, lpSubKey, lpValue, RRF_RT_REG_SZ | view, NULL,
+                           szValue, &dwBufLen);
   if (lRes == ERROR_SUCCESS) {
     value = std::wstring(szValue);
   }
@@ -218,8 +215,8 @@ inline LONG RegGetStringValue(HKEY key,
 
 inline LANGID get_language_id() {
   std::wstring lang{};
-  if (RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
-                        L"Language", lang) == ERROR_SUCCESS) {
+  if (RegGetStringValue(HKEY_CURRENT_USER, WEASEL_REG_KEY, L"Language", lang) ==
+      ERROR_SUCCESS) {
     if (lang == L"chs")
       return MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED);
     else if (lang == L"cht")
@@ -262,7 +259,7 @@ inline void SetWeaselLogLevel(int level) {
 }
 
 inline void LoadWeaselLogLevelFromRegistry() {
-  constexpr const LPCWSTR key = L"Software\\Rime\\Weasel";
+  constexpr const LPCWSTR key = WEASEL_REG_KEY;
   constexpr const LPCWSTR value = L"LogLevel";
   DWORD type = 0;
   DWORD data = 0;

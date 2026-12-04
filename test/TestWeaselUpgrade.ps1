@@ -10,9 +10,9 @@ if ($env:GITHUB_ACTIONS -ne 'true') {
   throw 'Run this test only on a disposable GitHub Actions runner.'
 }
 
-$tipWeasel = '0804:{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}{3D02CAB6-2B8E-4781-BA20-1C9267529467}'
+$tipEndfield = '0804:{55599A79-962E-4CF5-88A9-D4CBEB08C8D3}{16F735FD-36DA-4053-9F4C-E70138E3D17C}'
 $tipPinyin = '0804:{81D4E9C9-1D3B-41BC-9E6C-4B40BF79E35E}{FA550B04-5AD7-411F-A5AC-CA038EC515D7}'
-$registryPath = 'HKLM:\SOFTWARE\WOW6432Node\Rime\Weasel'
+$registryPath = 'HKLM:\SOFTWARE\WOW6432Node\Murchey\EndfieldIME'
 
 function Invoke-Setup([string]$Path, [string]$Arguments) {
   Write-Output ('Running: ' + $Path + ' ' + $Arguments)
@@ -44,7 +44,7 @@ try {
   $languages.Add('en-US')
   Set-WinUserLanguageList $languages -Force
   $expectedLanguages = Get-WinUserLanguageList
-  [void]$expectedLanguages[0].InputMethodTips.Add($tipWeasel)
+  [void]$expectedLanguages[0].InputMethodTips.Add($tipEndfield)
   $expected = Get-LanguageState $expectedLanguages
   Invoke-Setup $Installer '/S'
   if ((Get-LanguageState) -ne $expected) {
@@ -54,6 +54,12 @@ try {
 
   $installDirectory = (Get-ItemProperty $registryPath).WeaselRoot
   $setup = Join-Path $installDirectory 'WeaselSetup.exe'
+  if (-not (Test-Path -LiteralPath (Join-Path $installDirectory 'EndfieldIMEServer.exe'))) {
+    throw 'The installer did not install the independently named server.'
+  }
+  foreach ($path in @("$env:WINDIR\System32\endfieldime.dll", "$env:WINDIR\SysWOW64\endfieldime.dll")) {
+    if (-not (Test-Path -LiteralPath $path)) { throw ('Missing registered EndfieldIME DLL: ' + $path) }
+  }
   # /i must replace system DLLs even though the previous TSF install remains.
   Remove-ItemProperty $registryPath -Name WeaselRoot
   Invoke-Setup $setup '/i'
@@ -63,7 +69,7 @@ try {
   }
 
   # Check existing IMEs before removing Pinyin; removal disables its TSF profile.
-  foreach ($tips in @(@($tipPinyin, $tipWeasel), @($tipWeasel))) {
+  foreach ($tips in @(@($tipPinyin, $tipEndfield), @($tipEndfield))) {
     if ($tips.Count -eq 1) {
       # Use the same 32-bit host as WeaselSetup to change the test user's TIPs.
       $powershell = "$env:WINDIR\SysWOW64\WindowsPowerShell\v1.0\powershell.exe"
@@ -102,7 +108,7 @@ try {
   $otherLayoutPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\Keyboard Layouts\E0FD0804'
   $preloadPath = 'HKCU:\Keyboard Layout\Preload'
   $substitutesPath = 'HKCU:\Keyboard Layout\Substitutes'
-  $files = @("$env:WINDIR\System32\weasel.ime", "$env:WINDIR\SysWOW64\weasel.ime")
+  $files = @("$env:WINDIR\System32\endfieldime.ime", "$env:WINDIR\SysWOW64\endfieldime.ime")
   foreach ($action in @('upgrade', 'uninstall')) {
     $createdPaths = @()
     $createdValues = @()
@@ -114,10 +120,10 @@ try {
       }
       New-Item -Path $layoutPath -Force | Out-Null
       $createdPaths += $layoutPath
-      New-ItemProperty -LiteralPath $layoutPath -Name 'Ime File' -Value 'weasel.ime' | Out-Null
+      New-ItemProperty -LiteralPath $layoutPath -Name 'Ime File' -Value 'endfieldime.ime' | Out-Null
       New-Item -Path $otherLayoutPath -Force | Out-Null
       $createdPaths += $otherLayoutPath
-      New-ItemProperty -LiteralPath $otherLayoutPath -Name 'Ime File' -Value 'other.ime' | Out-Null
+      New-ItemProperty -LiteralPath $otherLayoutPath -Name 'Ime File' -Value 'weasel.ime' | Out-Null
       foreach ($file in $files) {
         Set-Content -LiteralPath $file -Value 'Legacy cleanup test'
         $createdPaths += $file
@@ -147,8 +153,8 @@ try {
       } else {
         Invoke-Setup $setup '/u'
         $remainingTips = @(Get-WinUserLanguageList | ForEach-Object { $_.InputMethodTips })
-        if ($remainingTips -icontains $tipWeasel) {
-          throw 'Uninstall left the Weasel input method enabled.'
+        if ($remainingTips -icontains $tipEndfield) {
+          throw 'Uninstall left the EndfieldIME input method enabled.'
         }
       }
       foreach ($path in @($layoutPath) + $files) {
@@ -156,7 +162,7 @@ try {
           throw ('Unexpected shared legacy resource after ' + $action + ': ' + $path)
         }
       }
-      if ((Get-Item $otherLayoutPath).GetValue('Ime File') -ne 'other.ime') {
+      if ((Get-Item $otherLayoutPath).GetValue('Ime File') -ne 'weasel.ime') {
         throw 'Legacy cleanup removed another input method.'
       }
       if ((Get-Item $substitutesPath).GetValue('DFFE0804')) {
@@ -196,4 +202,4 @@ try {
   }
 }
 
-Write-Output 'Weasel upgrade preserved language settings and shared IMM resources; uninstall cleaned them.'
+Write-Output 'EndfieldIME upgrade preserved language settings and shared IMM resources; uninstall cleaned them.'

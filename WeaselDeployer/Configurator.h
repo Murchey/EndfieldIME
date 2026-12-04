@@ -11,6 +11,8 @@ class Configurator {
 
   void Initialize();
   int Run(bool installing);
+  int Manage();
+  int Appearance();
   int UpdateWorkspace(bool report_errors = false);
   int DictManagement();
   int DictManagement(const std::vector<std::wstring>& args);

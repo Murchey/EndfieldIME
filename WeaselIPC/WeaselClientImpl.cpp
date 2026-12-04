@@ -1,4 +1,4 @@
-﻿#include "stdafx.h"
+#include "stdafx.h"
 #include "WeaselClientImpl.h"
 #include <StringAlgorithm.hpp>
 
@@ -156,14 +156,16 @@ void ClientImpl::EndSession() {
   session_id = 0;
 }
 
-void ClientImpl::StartMaintenance() {
-  _SendMessage(WEASEL_IPC_START_MAINTENANCE, 0, 0);
+bool ClientImpl::StartMaintenance() {
+  const auto acknowledged = _SendMessage(WEASEL_IPC_START_MAINTENANCE, 0, 0);
   session_id = 0;
+  return acknowledged != 0;
 }
 
-void ClientImpl::EndMaintenance() {
-  _SendMessage(WEASEL_IPC_END_MAINTENANCE, 0, 0);
+bool ClientImpl::EndMaintenance() {
+  const auto acknowledged = _SendMessage(WEASEL_IPC_END_MAINTENANCE, 0, 0);
   session_id = 0;
+  return acknowledged != 0;
 }
 
 bool ClientImpl::Echo() {
@@ -264,12 +266,12 @@ void Client::EndSession() {
   m_pImpl->EndSession();
 }
 
-void Client::StartMaintenance() {
-  m_pImpl->StartMaintenance();
+bool Client::StartMaintenance() {
+  return m_pImpl->StartMaintenance();
 }
 
-void Client::EndMaintenance() {
-  m_pImpl->EndMaintenance();
+bool Client::EndMaintenance() {
+  return m_pImpl->EndMaintenance();
 }
 
 void Client::TrayCommand(UINT menuId) {

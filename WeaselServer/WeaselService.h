@@ -5,8 +5,6 @@
 
 #include "WeaselServerApp.h"
 
-#define WEASEL_SERVICE_NAME L"WeaselInputService"
-
 class WeaselService {
  public:
   WeaselService(BOOL fCanStop, BOOL fCanShutdown, BOOL fCanPauseContinue);

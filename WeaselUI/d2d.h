@@ -141,6 +141,7 @@ struct D2D {
                                      float radius,
                                      const IsToRoundStruct& roundInfo,
                                      ComPtr<ID2D1PathGeometry>& pPathGeometry);
+  HRESULT FillCutCornerRect(const CRect& rect, uint32_t color, int cut);
   HRESULT FillGeometry(const CRect& rect,
                        uint32_t color,
                        uint32_t radius,
@@ -168,6 +169,11 @@ struct D2D {
   PtTextFormat pCommentFormat;
   ComPtr<IDWriteFactory2> m_pWriteFactory;
   ComPtr<ID2D1SolidColorBrush> m_pBrush;
+  ComPtr<ID2D1PathGeometry> contourPaths[2];
+  ComPtr<ID2D1PathGeometry> cutCornerPath;
+  UINT cutCornerWidth = 0;
+  UINT cutCornerHeight = 0;
+  int cutCornerSize = 0;
   HICON cachedIcon = nullptr;
   ComPtr<ID2D1Bitmap1> cachedIconBitmap;
   struct CachedTextFormat {

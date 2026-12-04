@@ -2,6 +2,7 @@
 //
 #include "stdafx.h"
 #include <WeaselUtility.h>
+#include <WeaselConstants.h>
 #include <fstream>
 #include <vector>
 #include "WeaselDeployer.h"
@@ -22,7 +23,9 @@ static int ShowHelp() {
                  sizeof(msg) / sizeof(TCHAR))) {
     std::wstring help(msg);
     help.append(
-        L"\n\n/dict list - List user dictionaries\n"
+        L"\n\n/manage - Open EndfieldIME management center\n"
+        L"/appearance - Edit candidate appearance\n"
+        L"/dict list - List user dictionaries\n"
         L"/dict backup <dict> - Backup a user dictionary\n"
         L"/dict restore <file> - Restore a user dictionary snapshot\n"
         L"/dict export <dict> <file> - Export a user dictionary\n"
@@ -97,7 +100,7 @@ int wmain(int argc, wchar_t* argv[]) {
   CreateDirectory(WeaselUserDataPath().c_str(), NULL);
 
   int ret = 0;
-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerExclusiveMutex");
+  HANDLE hMutex = CreateMutex(NULL, TRUE, WEASEL_DEPLOYER_EXCLUSIVE_MUTEX);
   if (!hMutex) {
     ret = 1;
   } else if (GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -133,6 +136,10 @@ static int Run(int argc, wchar_t* argv[]) {
     return configurator.Run(false);
   }
 
+  if (args.size() == 1 && IsOption(args.front(), L"/manage"))
+    return configurator.Manage();
+  if (args.size() == 1 && IsOption(args.front(), L"/appearance"))
+    return configurator.Appearance();
   if (IsOption(args.front(), L"/deploy") && args.size() == 1) {
     return configurator.UpdateWorkspace();
   }

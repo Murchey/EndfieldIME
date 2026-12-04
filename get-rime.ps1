@@ -318,8 +318,8 @@ if ($null -ne $response.assets -and $response.assets.Count -gt 0) {
           Write-Host "☑  $(Split-Path $src -Leaf)\$subpath has been copied to $dest"
         }
       }
-      function KillWeaselServer {
-        $processName = "WeaselServer"
+      function KillEndfieldServer {
+        $processName = "EndfieldIMEServer"
         $process = Get-Process $processName -ErrorAction SilentlyContinue
         while ($process) {
           if ($process) {
@@ -336,7 +336,7 @@ if ($null -ne $response.assets -and $response.assets.Count -gt 0) {
         if ((Test-Path ".\include") `
         -and (Test-Path ".\lib") -and (Test-Path ".\lib64") `
         -and (Test-Path ".\output\Win32")) {
-          KillWeaselServer
+          # Staging build inputs must not stop an installed upstream Weasel.
           Remove-Item include\rime_*.h -ErrorAction SilentlyContinue
           MyCopyItem -src $dir86 -subpath "dist\include\rime_*.h" -dest "include\"
           MyCopyItem -src $dir86 -subpath "dist\lib\rime.lib"     -dest "lib\"
@@ -353,15 +353,15 @@ if ($null -ne $response.assets -and $response.assets.Count -gt 0) {
         }
       } elseif ($use -eq "weasel") {
         if ([Environment]::Is64BitOperatingSystem) {
-          $registryPath = "HKLM:\SOFTWARE\WOW6432Node\Rime\Weasel"
+          $registryPath = "HKLM:\SOFTWARE\WOW6432Node\Murchey\EndfieldIME"
         } else {
-          $registryPath = "HKLM:\SOFTWARE\Rime\Weasel"
+          $registryPath = "HKLM:\SOFTWARE\Murchey\EndfieldIME"
         }
         try {
           $weaselRoot = (Get-ItemProperty -Path $registryPath -ErrorAction Stop).'WeaselRoot'
-          $servercmd = Join-Path -Path $weaselRoot -ChildPath "WeaselServer.exe"
-          KillWeaselServer
-          $processName = "WeaselServer"
+          $servercmd = Join-Path -Path $weaselRoot -ChildPath "EndfieldIMEServer.exe"
+          KillEndfieldServer
+          $processName = "EndfieldIMEServer"
           $dllbit64 = Is64Bit
           MyCopyItem -src $(if ($dllbit64) { $dir64 } else { $dir86 }) -subpath "dist\lib\rime.dll" -dest $weaselRoot
           MyCopyItem -src $(if ($dllbit64) { $dir64 } else { $dir86 }) -subpath "dist\lib\rime.pdb" -dest $weaselRoot

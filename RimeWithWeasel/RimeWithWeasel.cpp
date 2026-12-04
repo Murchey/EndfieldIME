@@ -1,4 +1,4 @@
-﻿#include "stdafx.h"
+#include "stdafx.h"
 #include <RimeWithWeasel.h>
 #include <StringAlgorithm.hpp>
 #include <WeaselConstants.h>
@@ -89,11 +89,10 @@ void RimeWithWeaselHandler::_Setup() {
   weasel_traits.shared_data_dir = shared_dir.c_str();
   weasel_traits.user_data_dir = user_dir.c_str();
   weasel_traits.prebuilt_data_dir = weasel_traits.shared_data_dir;
-  std::string distribution_name = wtou8(get_weasel_ime_name());
-  weasel_traits.distribution_name = distribution_name.c_str();
+  weasel_traits.distribution_name = WEASEL_DISTRIBUTION_NAME;
   weasel_traits.distribution_code_name = WEASEL_CODE_NAME;
   weasel_traits.distribution_version = WEASEL_PRODUCT_VERSION;
-  weasel_traits.app_name = "rime.weasel";
+  weasel_traits.app_name = WEASEL_RIME_APP_NAME;
   std::string log_dir = WeaselLogPath().u8string();
   weasel_traits.log_dir = log_dir.c_str();
   rime_api->setup(&weasel_traits);
@@ -116,6 +115,7 @@ void RimeWithWeaselHandler::Initialize() {
     rime_api->join_maintenance_thread();
   }
 
+  m_appearance = LoadEndfieldAppearance();
   RimeConfig config = {NULL};
   if (rime_api->config_open("weasel", &config)) {
     if (m_ui) {
@@ -132,6 +132,7 @@ void RimeWithWeaselHandler::Initialize() {
         }
       }
       m_base_style = m_ui->style();
+      ApplyEndfieldAppearance(m_ui->style(), m_appearance, m_current_dark_mode);
       // Warm up UI resources with finalized style to avoid first-show latency.
       m_ui->Refresh();
       m_ui->Hide();
@@ -255,6 +256,8 @@ void RimeWithWeaselHandler::UpdateColorTheme(BOOL darkMode) {
       _LoadSchemaSpecificSettings(pair.first, std::string(status.schema_id));
       _LoadAppInlinePreeditSet(pair.first, true);
       _UpdateInlinePreeditStatus(pair.first);
+      ApplyEndfieldAppearance(pair.second.style, m_appearance,
+                              darkMode != FALSE);
       pair.second.status = status;
       pair.second.__synced = false;
       rime_api->free_status(&status);
@@ -514,7 +517,7 @@ void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
 }
 
 bool RimeWithWeaselHandler::_IsDeployerRunning() {
-  HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
+  HANDLE hMutex = CreateMutex(NULL, TRUE, WEASEL_DEPLOYER_MUTEX);
   bool deployer_detected = hMutex && GetLastError() == ERROR_ALREADY_EXISTS;
   if (hMutex) {
     CloseHandle(hMutex);
@@ -621,6 +624,7 @@ void RimeWithWeaselHandler::_LoadSchemaSpecificSettings(
     style.current_half_icon = load_icon(config, "schema/half_icon", NULL);
   }
   // load schema icon end
+  ApplyEndfieldAppearance(style, m_appearance, m_current_dark_mode);
   rime_api->config_close(&config);
 }
 
@@ -695,14 +699,16 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
     else if (m_message_value == "failure") {
       if (GetThreadUILanguage() ==
           MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL))
-        tips = L"有錯誤，請查看日誌 %TEMP%\\rime.weasel\\rime.weasel.*.INFO";
+        tips =
+            L"有錯誤，請查看日誌 %TEMP%\\rime.endfieldime\\rime.weasel.*.INFO";
       else if (GetThreadUILanguage() ==
                MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED))
-        tips = L"有错误，请查看日志 %TEMP%\\rime.weasel\\rime.weasel.*.INFO";
+        tips =
+            L"有错误，请查看日志 %TEMP%\\rime.endfieldime\\rime.weasel.*.INFO";
       else
         tips =
             L"There is an error, please check the logs "
-            L"%TEMP%\\rime.weasel\\rime.weasel.*.INFO";
+            L"%TEMP%\\rime.endfieldime\\rime.weasel.*.INFO";
     }
   } else if (m_message_type == "schema") {
     tips = /*L"【" + */ status.schema_name /* + L"】"*/;
@@ -917,6 +923,12 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
 
     actions.push_back("style");
     body.append(L"style=").append(ss.str()).append(L"\n");
+    if (session_status.style.endfield_theme) {
+      actions.push_back("appearance");
+      body.append(session_status.style.endfield_contours
+                      ? L"appearance.v1=2\n"
+                      : L"appearance.v1=1\n");
+    }
     session_status.__synced = true;
   }
 

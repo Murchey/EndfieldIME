@@ -130,6 +130,8 @@ void DeviceResources::Reset() {
 
 // implementation of D2D::ClearDeviceDependentCaches declared in header
 void D2D::ClearDeviceDependentCaches() {
+  SafeReleaseAll(contourPaths[0], contourPaths[1], cutCornerPath);
+  cutCornerWidth = cutCornerHeight = 0;
   std::lock_guard<std::mutex> lk(cacheMutex);
   // text formats created from IDWriteFactory are generally immutable and can
   // survive device reset; however if DWriteFactory is reset, clear cache
@@ -991,6 +993,50 @@ D2D::CreateRoundedRectanglePath(const RECT& rc,
   hr = pSink->Close();
 #undef PT2F
   return hr;
+}
+
+HRESULT D2D::FillCutCornerRect(const CRect& rect, uint32_t color, int cut) {
+  if (!dc || !d2Factory || !m_pBrush || rect.Width() < 2 || rect.Height() < 2)
+    return E_INVALIDARG;
+  const UINT width = rect.Width();
+  const UINT height = rect.Height();
+  if (!cutCornerPath || cutCornerWidth != width || cutCornerHeight != height ||
+      cutCornerSize != cut) {
+    cutCornerPath.Reset();
+    cutCornerWidth = width;
+    cutCornerHeight = height;
+    cutCornerSize = cut;
+    HRESULT result =
+        d2Factory->CreatePathGeometry(cutCornerPath.GetAddressOf());
+    if (FAILED(result))
+      return result;
+    ComPtr<ID2D1GeometrySink> sink;
+    result = cutCornerPath->Open(sink.GetAddressOf());
+    if (FAILED(result)) {
+      cutCornerPath.Reset();
+      return result;
+    }
+    sink->BeginFigure(D2D1::Point2F(0, 0), D2D1_FIGURE_BEGIN_FILLED);
+    const auto w = static_cast<float>(width);
+    const auto h = static_cast<float>(height);
+    const D2D1_POINT_2F points[] = {{w, 0}, {w, h - cut}, {w - cut, h}, {0, h}};
+    sink->AddLines(points, _countof(points));
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    result = sink->Close();
+    if (FAILED(result)) {
+      cutCornerPath.Reset();
+      return result;
+    }
+  }
+  SetBrushColor(color);
+  D2D1_MATRIX_3X2_F previous{};
+  dc->GetTransform(&previous);
+  const auto translation = D2D1::Matrix3x2F::Translation(
+      static_cast<float>(rect.left), static_cast<float>(rect.top));
+  dc->SetTransform(translation * previous);
+  dc->FillGeometry(cutCornerPath.Get(), m_pBrush.Get());
+  dc->SetTransform(previous);
+  return S_OK;
 }
 
 HRESULT D2D::FillGeometry(const CRect& rect,

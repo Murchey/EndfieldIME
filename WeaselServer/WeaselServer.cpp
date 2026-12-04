@@ -85,6 +85,9 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
     return 0;
   }
 
+  if (!wcscmp(L"/update", lpstrCmdLine))
+    return WeaselServerApp::check_update() ? 0 : 1;
+
   // command line option /q stops the running server
   bool quit = !wcscmp(L"/q", lpstrCmdLine) || !wcscmp(L"/quit", lpstrCmdLine);
   // restart if already running
@@ -105,11 +108,6 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
         return 0;
     } else if (quit)
       return 0;
-  }
-
-  bool check_updates = !wcscmp(L"/update", lpstrCmdLine);
-  if (check_updates) {
-    WeaselServerApp::check_update();
   }
 
   CreateDirectory(WeaselUserDataPath().c_str(), NULL);

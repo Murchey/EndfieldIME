@@ -2,12 +2,19 @@
 
 setlocal
 
-if not exist env.bat copy env.bat.template env.bat
-
-if exist env.bat call env.bat
+if not defined WEASEL_RELEASE_DRIVER (
+  if not exist env.bat copy env.bat.template env.bat
+  if exist env.bat call env.bat
+)
 
 if not defined WEASEL_ROOT set WEASEL_ROOT=%CD%
 
+rem VERSION is the canonical release version; preserve explicit component overrides.
+for /f "usebackq tokens=1-3 delims=." %%a in ("%~dp0VERSION") do (
+  if not defined VERSION_MAJOR set VERSION_MAJOR=%%a
+  if not defined VERSION_MINOR set VERSION_MINOR=%%b
+  if not defined VERSION_PATCH set VERSION_PATCH=%%c
+)
 if not defined VERSION_MAJOR set VERSION_MAJOR=0
 if not defined VERSION_MINOR set VERSION_MINOR=17
 if not defined VERSION_PATCH set VERSION_PATCH=4
@@ -126,11 +133,7 @@ if %build_rime% == 0 (
   set build_weasel=1
 )))))
 
-rem quit WeaselServer.exe before building
-cd /d %WEASEL_ROOT%
-if exist output\weaselserver.exe (
-  output\weaselserver.exe /q
-)
+cd /d "%WEASEL_ROOT%"
 
 rem build booost
 if %build_boost% == 1 (
@@ -218,7 +221,7 @@ if %build_arm64% == 1 (
   if errorlevel 1 goto error
   popd
 
-  copy arm64x_wrapper\weaselARM64X.dll output
+  copy arm64x_wrapper\endfieldimeARM64X.dll output
   if errorlevel 1 goto error
 )
 

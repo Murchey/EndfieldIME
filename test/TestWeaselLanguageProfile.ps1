@@ -1,8 +1,8 @@
 $ErrorActionPreference = 'Stop'
 
 $scriptPath = Join-Path $PSScriptRoot '..\WeaselSetup\WeaselLanguageProfile.ps1'
-$tipHans = '0804:{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}{3D02CAB6-2B8E-4781-BA20-1C9267529467}'
-$tipHant = '0404:{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}{3D02CAB6-2B8E-4781-BA20-1C9267529467}'
+$tipHans = '0804:{55599A79-962E-4CF5-88A9-D4CBEB08C8D3}{16F735FD-36DA-4053-9F4C-E70138E3D17C}'
+$tipHant = '0404:{55599A79-962E-4CF5-88A9-D4CBEB08C8D3}{16F735FD-36DA-4053-9F4C-E70138E3D17C}'
 
 . $scriptPath -Tip $tipHans -Library
 
@@ -172,7 +172,7 @@ Assert-Test ($testState.Languages.Count -eq 1) 'A missing Chinese language was c
 Assert-Test ($testState.Writes -eq 2) 'An English-only language list was written.'
 
 $layout = [pscustomobject]@{ PSChildName = 'E0FE0804'; PSPath = 'Registry::TestWeaselLayout' }
-$layout | Add-Member ScriptMethod GetValue { return 'weasel.ime' }
+$layout | Add-Member ScriptMethod GetValue { return 'endfieldime.ime' }
 $testState = @{
   Languages = @((New-TestLanguage 'zh-CN' @('0804:E0FE0804')))
   Layouts = @($layout)
@@ -227,5 +227,24 @@ try {
     'A write failure was not propagated.'
 }
 
-Write-Output 'Weasel language profile tests passed.'
+# A different TSF profile and its existing legacy IMM registration are not ours.
+$upstreamTip = '0804:{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}{3D02CAB6-2B8E-4781-BA20-1C9267529467}'
+$upstreamLayout = [pscustomobject]@{ PSChildName = 'E0FD0804'; PSPath = 'Registry::UpstreamWeasel' }
+$upstreamLayout | Add-Member ScriptMethod GetValue { return 'weasel.ime' }
+$testState = @{
+  Languages = @((New-TestLanguage 'zh-CN' @($upstreamTip, '0804:E0FD0804')))
+  Layouts = @($upstreamLayout)
+  DefaultTip = $upstreamTip
+  Removed = @()
+  Writes = 0
+}
+function Set-WinUserLanguageList($LanguageList, [switch]$Force) { $testState.Writes++ }
+& $scriptPath -Tip $tipHans
+Assert-Test (($testState.Languages[0].InputMethodTips -join ',') -eq ($upstreamTip + ',0804:E0FD0804,' + $tipHans)) 'Install changed Weasel TIP order.'
+& $scriptPath -Tip $tipHans -Uninstall
+Assert-Test (($testState.Languages[0].InputMethodTips -join ',') -eq ($upstreamTip + ',0804:E0FD0804')) 'Uninstall changed the original Weasel TIPs.'
+Assert-Test ($testState.DefaultTip -eq $upstreamTip) 'Uninstall changed the Weasel default TIP.'
+Assert-Test ($testState.Removed.Count -eq 0) 'Uninstall removed a Weasel registry key.'
+
+Write-Output 'EndfieldIME language profile tests passed.'
 exit 0

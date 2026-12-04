@@ -1,51 +1,37 @@
-﻿【小狼毫】輸入法
-================
+# EndfieldIME · 终末地输入法
 
-基於 中州韻輸入法引擎／Rime Input Method Engine 等開源技術
+基于 [小狼毫 Weasel](https://github.com/rime/weasel) 与 [Rime](https://rime.im/) 的 Windows 输入法，按 endfield-ui 规范设计候选窗，不使用游戏素材。项目沿用 GPLv3，原项目致谢见下文。
 
-式恕堂 版權所無
+[下载 EndfieldIME](https://github.com/Murchey/EndfieldIME/releases) · [Windows CI](https://github.com/Murchey/EndfieldIME/actions/workflows/ci.yml)
 
-[![Download](https://img.shields.io/github/v/release/rime/weasel)](https://github.com/rime/weasel/releases/latest)
-[![Build status](https://github.com/rime/weasel/actions/workflows/commit-ci.yml/badge.svg)](https://github.com/rime/weasel/actions/workflows/commit-ci.yml)
-[![GitHub Tag](https://img.shields.io/github/tag/rime/weasel.svg)](https://github.com/rime/weasel)
+## 开始使用
 
-授權條款：GPLv3
+- **与小狼毫并存**：EndfieldIME 使用自己的输入法注册和安装目录，默认用户目录为 `%APPDATA%\EndfieldIME`。不会自动迁移原版小狼毫的配置或词库。
+- **大字候选窗**：在托盘或开始菜单打开管理中心 →「候选窗外观」→「大字：24 pt」。候选字号达到 22 pt 且角落有留白时自动显示等高线。支持浅色、深色、跟随 Windows，以及经典 Weasel 外观。
+- **方案和词典**：管理中心支持本地 YAML 方案导入及选择性配置备份、导出和恢复。用户词库不包含在配置备份中，词条交换、词库快照和恢复请使用「用户词典管理」。原有 Rime 同步、重新部署和高级设置入口保留。
+- **检查更新**打开本项目的 Releases。当前没有 EndfieldIME 签名更新源，不使用小狼毫的自动更新源。
 
-項目主頁：https://rime.im
+## 打包与版本号
 
-您可能還需要 RIME 用於其他操作系統的發行版：
+**手动改版本号请编辑仓库根目录的 [VERSION](<VERSION#L1>)**，只写一行数字版本，例如 `0.18.0`。显式指定的发布标签优先于该文件。
 
-  * ibus-rime、fcitx5-rime 或 fcitx-rime 用於 Linux
-  * 【鼠鬚管】用於 macOS （64位）
+在装有 VS 2022（含 x86/x64、ARM、ARM64、ARM64EC 编译工具及 ATL）、Windows SDK、Git for Windows、NuGet CLI 和 NSIS 的 Developer Command Prompt 中执行：
 
-安裝輸入法
-----------
+```bat
+build_release.bat
+build_release.bat -Tag v0.18.0
+```
 
-本品適用於 Windows 8.1 ~ Windows 11
+默认走 MSBuild；安装 xmake 后可指定 `-Builder xmake`。产物在 `output/archives/release/<builder>/<version>/`，包括安装包、调试符号压缩包与 SHA-256 校验清单。本地脚本不会推送或发布。
 
-初次安裝時，安裝程序將顯示「安裝選項」對話框。
+[CI](<.github/workflows/ci.yml>) 在分支或 PR 构建后上传产物；推送如 `v0.18.0` 的版本标签后，[发布工作流](<.github/workflows/release.yml>) 核对产物校验和并创建 GitHub Release 草稿，确认后可手动发布。
 
-若要將【小狼毫】註冊到繁體中文（臺灣）鍵盤佈局，請在「輸入語言」欄選擇「中文（臺灣）」，再點擊「安裝」按鈕。
+## 使用与配置
 
-安裝完成後，仍可由開始菜單打開「安裝選項」更改輸入語言。
+按 Ctrl + 反引号或 F4 打开 Rime 方案菜单。需要更改配置时，从管理中心打开用户目录，编辑完成后选择「重新部署」。
 
-使用輸入法
-----------
+更多信息见 [Rime 定制指南](https://github.com/rime/home/wiki/CustomizationGuide) 和 [Weasel Wiki](https://github.com/rime/weasel/wiki)。
 
-選取輸入法指示器菜單裏的【中】字樣圖標，開始用小狼毫寫字。
-
-可通過快捷鍵 <kbd>Ctrl+`</kbd> 或 <kbd>F4</kbd> 呼出方案選單、切換輸入方式。
-
-定製輸入法
-----------
-
-通過 開始菜單 » 小狼毫輸入法 訪問設定工具及常用位置。
-
-用戶詞庫、配置文件位於 `%AppData%\Rime`，可通過菜單中的「用戶文件夾」打開。高水平玩家調教 Rime 輸入法常會用到。
-
-修改詞庫、配置文件後，須「重新部署」方可生效。
-
-定製 Rime 的方法，請參考 Wiki [《定製指南》](https://github.com/rime/home/wiki/CustomizationGuide)。如需定製 Weasel 獨有的樣式和行為，請參考本倉庫 [Wiki 頁面](https://github.com/rime/weasel/wiki)。
 
 致謝
 ----
