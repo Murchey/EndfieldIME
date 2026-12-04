@@ -26,22 +26,35 @@ foreach ($tag in @('latest', 'V1.2.3', 'v1.2', 'v01.2.3', 'v1.2.3-rc..1', 'v1.2.
 }
 Assert-Rejected { Get-ReleaseVersion 'v65536.2.3' } 'cannot exceed 65535'
 
-# The packaged files must remain under the project-root dist version directory.
-$driverText = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../scripts/release/Build-Release.ps1') -Raw
-if (-not $driverText.Contains('Join-Path $repo "dist/$($release.ArtifactVersion)"')) {
-  throw 'Release artifacts must be written under dist/<version>.'
+. (Join-Path $PSScriptRoot '../scripts/release/Publish-ReleaseArtifacts.ps1')
+$testRoot = Join-Path ([IO.Path]::GetTempPath()) ('endfield-release-test-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $testRoot | Out-Null
+try {
+  $inputInstaller = Join-Path $testRoot 'installer.exe'
+  $inputSymbols = Join-Path $testRoot 'symbols.7z'
+  [IO.File]::WriteAllText($inputInstaller, 'installer fixture')
+  [IO.File]::WriteAllText($inputSymbols, 'symbols fixture')
+  $dist = Join-Path $testRoot 'dist'
+  $first = Publish-ReleaseArtifacts -DistRoot $dist -ArtifactVersion 'v1.2.3' -Builder msbuild -InstallerSource $inputInstaller -SymbolsSource $inputSymbols
+  $second = Publish-ReleaseArtifacts -DistRoot $dist -ArtifactVersion 'v1.2.3' -Builder xmake -InstallerSource $inputInstaller -SymbolsSource $inputSymbols
+  foreach ($path in @($first.InstallerPath, $first.SymbolsPath, $first.ChecksumPath, $second.InstallerPath, $second.SymbolsPath, $second.ChecksumPath)) {
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing release artifact: $path" }
+  }
+  foreach ($result in @($first, $second)) {
+    $entries = @(Get-Content -LiteralPath $result.ChecksumPath)
+    if ($entries.Count -ne 2) { throw 'Checksum manifest must contain two entries.' }
+    foreach ($line in $entries) {
+      $parts = $line -split '  ', 2
+      $file = Join-Path $result.Destination $parts[1]
+      if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne $parts[0]) { throw 'Checksum mismatch.' }
+    }
+  }
+  Assert-Rejected { Publish-ReleaseArtifacts -DistRoot $dist -ArtifactVersion 'v1.2.3' -Builder msbuild -InstallerSource $inputInstaller -SymbolsSource (Join-Path $testRoot 'missing.7z') } 'Cannot find path'
+  if (-not (Test-Path -LiteralPath $first.ChecksumPath)) { throw 'Failed publication changed the previous release.' }
+} finally {
+  if (Test-Path -LiteralPath $testRoot) { Remove-Item -LiteralPath $testRoot -Recurse -Force }
 }
-if (-not $driverText.Contains('SHA256SUMS-xmake.txt')) {
-  throw 'Alternative builders must not overwrite the MSBuild checksum file.'
-}
-if (-not $driverText.Contains('$nameSuffix-windows-installer.exe') -or
-    -not $driverText.Contains('$nameSuffix-symbols.7z')) {
-  throw 'Alternative builders need unique installer and symbol names.'
-}
-if (-not $driverText.Contains('$stagedSymbols') -or
-    -not $driverText.Contains('Move-Item -LiteralPath (Join-Path $staging $name)')) {
-  throw 'Release artifacts must be staged before publishing.'
-}
+
 
 $validListing = @(
   'Path = example-installer.exe', 'Type = Nsis', '----------',

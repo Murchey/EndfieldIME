@@ -166,38 +166,22 @@ try {
   . (Join-Path $PSScriptRoot 'Release-Payload.ps1')
   Assert-InstallerListing $listing
 
-  $destination = Join-Path $repo "dist/$($release.ArtifactVersion)"
-  $nameSuffix = if ($Builder -eq "msbuild") { "" } else { "-xmake" }
   $pdbs = @(Get-ChildItem 'output' -Filter '*.pdb' -Recurse -File | ForEach-Object {
     $_.FullName.Substring((Join-Path $repo 'output').Length + 1)
   })
   if ($pdbs.Count -eq 0) { throw 'No PDBs were produced by the Release build.' }
-  $temporaryRoot = Join-Path $repo 'dist'
-  New-Item -ItemType Directory -Force -Path $temporaryRoot | Out-Null
-  $staging = Join-Path $temporaryRoot ('.staging-' + [guid]::NewGuid().ToString('N'))
-  New-Item -ItemType Directory -Path $staging | Out-Null
+  $symbolStaging = Join-Path $repo 'output' ('.endfield-symbols-' + [guid]::NewGuid().ToString('N') + '.7z')
   try {
-    $installerName = "EndfieldIME-$($release.ArtifactVersion)$nameSuffix-windows-installer.exe"
-    $symbolsName = "EndfieldIME-$($release.ArtifactVersion)$nameSuffix-symbols.7z"
-    $checksumName = if ($Builder -eq "msbuild") { "SHA256SUMS.txt" } else { "SHA256SUMS-xmake.txt" }
-    $stagedInstaller = Join-Path $staging $installerName
-    $stagedSymbols = Join-Path $staging $symbolsName
-    Copy-Item -LiteralPath $source -Destination $stagedInstaller
     Push-Location (Join-Path $repo 'output')
-    try { Invoke-Checked $sevenZip (@('a', '-t7z', $stagedSymbols) + $pdbs) } finally { Pop-Location }
-    $checksums = foreach ($file in @(Get-Item -LiteralPath $stagedInstaller, $stagedSymbols)) {
-      '{0}  {1}' -f (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $file.Name
-    }
-    [IO.File]::WriteAllText((Join-Path $staging $checksumName), (($checksums -join "`n") + "`n"), [Text.Encoding]::ASCII)
-    New-Item -ItemType Directory -Force -Path $destination | Out-Null
-    foreach ($name in @($installerName, $symbolsName, $checksumName)) {
-      Move-Item -LiteralPath (Join-Path $staging $name) -Destination (Join-Path $destination $name) -Force
-    }
+    try { Invoke-Checked $sevenZip (@('a', '-t7z', $symbolStaging) + $pdbs) } finally { Pop-Location }
+    if (-not (Test-Path -LiteralPath $symbolStaging -PathType Leaf)) { throw '7-Zip did not create the symbol archive.' }
+    . (Join-Path $PSScriptRoot 'Publish-ReleaseArtifacts.ps1')
+    $published = Publish-ReleaseArtifacts -DistRoot (Join-Path $repo 'dist') -ArtifactVersion $release.ArtifactVersion -Builder $Builder -InstallerSource $source -SymbolsSource $symbolStaging
   } finally {
-    if (Test-Path -LiteralPath $staging -PathType Container) { Remove-Item -LiteralPath $staging -Recurse -Force }
+    if (Test-Path -LiteralPath $symbolStaging -PathType Leaf) { Remove-Item -LiteralPath $symbolStaging -Force }
   }
-  $installer = Join-Path $destination $installerName
-  Write-Host "Release outputs: $destination"
+  $destination = $published.Destination
+  $installer = $published.InstallerPath
   Write-Host "Release outputs: $destination"
   if ($env:GITHUB_OUTPUT) {
     Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Value @(
