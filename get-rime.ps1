@@ -108,6 +108,12 @@ $global:url_replace = "github"
 if (Test-Path "$home_dir/.get-rime.conf.ps1") { & "$home_dir/.get-rime.conf.ps1" }
 # if $api_pat not set, use the original api url, in case of conf files not exist
 if (!$api_pat) { $api_pat = "https://api.github.com/repos/rime/librime/releases/" }
+if ($env:ENDFIELD_GITHUB_PROXY) {
+  $proxyBase = $env:ENDFIELD_GITHUB_PROXY.TrimEnd('/')
+  $global:api_pat = "$proxyBase/https://api.github.com/repos/rime/librime/releases/"
+  $global:url_pat = 'github'
+  $global:url_replace = ($proxyBase -replace '^https?://','') + '/https://github'
+}
 if ($tag) {
   $apiUrl = $api_pat + "tags/$tag"
 } else {

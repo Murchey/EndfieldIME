@@ -7,6 +7,11 @@
 #include "CandidateList.h"
 #include <WeaselUtility.h>
 
+// Older _WIN32_WINNT targets do not expose this RegGetValueW flag.
+#ifndef RRF_SUBKEY_WOW6432KEY
+#define RRF_SUBKEY_WOW6432KEY 0x00020000
+#endif
+
 static const DWORD LANGBARITEMSINK_COOKIE = 0x42424242;
 
 static void HMENU2ITfMenu(HMENU hMenu, ITfMenu* pTfMenu) {

@@ -24,6 +24,10 @@ build_release.bat -Tag v0.18.0
 
 默认使用 MSBuild，安装 xmake 后可指定 `-Builder xmake`。产物位于项目根目录的 `dist/<version>/`，包含安装包、调试符号压缩包和 SHA-256 校验清单。未指定标签时，目录名附带当前 Git 提交短哈希。xmake 构建的文件名和校验清单使用 `-xmake` 后缀。
 
+网络受限时可用 `-GitHubProxy https://v6.gh-proxy.org` 让 Git 子模块与 Rime 下载走代理；`-BoostUrl <url>` 可指定 Boost 1.84 的 `.7z` 下载地址。`-PrebuiltWinSparkle` 复用仓库自带的 WinSparkle 二进制并校验固定提交的许可证，CI 默认仍从源码构建。
+
+若默认 Windows SDK 为 10.0.26100，32 位 ARM 编译会失败；请设置 `set SDKVER=10.0.19041.0`（或 10.0.22621.0）后重试。Boost 源码建议放在短路径（如 `C:\b`）并通过 `BOOST_ROOT` 指向它，以避开 b2 的长路径限制。
+
 [CI](<.github/workflows/ci.yml>) 不再随每次提交自动运行，可在 Actions 页手动触发；推送如 `v0.18.0` 的版本标签后，[发布工作流](<.github/workflows/release.yml>) 会复用该构建并核对产物校验和，创建 GitHub Release 草稿，确认后可手动发布。
 
 ## 使用与配置

@@ -16,6 +16,39 @@ $files = @{
   'COPYING' = 'output/WinSparkle-COPYING.txt'
 }
 
+if ($env:ENDFIELD_WINSPARKLE_PREBUILT -eq '1') {
+  # Local builds may reuse the repository's pinned binaries; CI still builds from source.
+  foreach ($relativePath in $files.Keys) {
+    if ($relativePath -eq 'COPYING') { continue }
+    $target = Join-Path $repo $files[$relativePath]
+    $file = Get-Item -LiteralPath $target -ErrorAction SilentlyContinue
+    if (-not $file -or $file.PSIsContainer -or $file.Length -eq 0) {
+      throw "Repository WinSparkle binary is missing: $target"
+    }
+  }
+  $licenseTarget = Join-Path $repo 'output/WinSparkle-COPYING.txt'
+  if (-not (Test-Path -LiteralPath $licenseTarget -PathType Leaf)) {
+    $rawBase = if ($env:ENDFIELD_GITHUB_PROXY) {
+      $env:ENDFIELD_GITHUB_PROXY.TrimEnd('/') + '/https://raw.githubusercontent.com'
+    } else {
+      'https://raw.githubusercontent.com'
+    }
+    $download = Join-Path ([IO.Path]::GetTempPath()) ('winsparkle-copying-' + [guid]::NewGuid().ToString('N'))
+    try {
+      Invoke-WebRequest -UseBasicParsing -Uri "$rawBase/vslavik/winsparkle/$commit/COPYING" -OutFile $download -ErrorAction Stop
+      $blob = & git.exe hash-object $download
+      if ($LASTEXITCODE -ne 0 -or $blob -ne '82f82f62eeb056c3c7498cf67ac95a5176a1589e') {
+        throw 'Downloaded WinSparkle COPYING does not match the pinned commit.'
+      }
+      Copy-Item -LiteralPath $download -Destination $licenseTarget -Force
+    } finally {
+      if (Test-Path -LiteralPath $download) { Remove-Item -LiteralPath $download -Force }
+    }
+  }
+  Write-Host "Using repository WinSparkle binaries pinned to $commit."
+  return
+}
+
 function Invoke-Checked([string]$File, [string[]]$Arguments) {
   & $File @Arguments
   if ($LASTEXITCODE -ne 0) { throw "$File exited with code $LASTEXITCODE." }
@@ -36,7 +69,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $cache 'build.ok') -PathType Leaf)) 
     if ($LASTEXITCODE -ne 0 -or $resolved -ne $commit) { throw "WinSparkle v$version resolved to '$resolved'; expected $commit." }
     $license = Join-Path $source 'COPYING'
     $licenseBlob = & git.exe -C $source hash-object $license
-    if ($LASTEXITCODE -ne 0 -or $licenseBlob -ne '2095b43d4d8eb7ac855044af4cac5017070d6e4a') {
+    if ($LASTEXITCODE -ne 0 -or $licenseBlob -ne '82f82f62eeb056c3c7498cf67ac95a5176a1589e') {
       throw 'WinSparkle COPYING is missing or does not match the pinned source.'
     }
     Push-Location -LiteralPath $source
@@ -66,7 +99,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $cache 'build.ok') -PathType Leaf)) 
 }
 
 $licenseBlob = & git.exe -C $repo hash-object (Join-Path $cache 'COPYING')
-if ($LASTEXITCODE -ne 0 -or $licenseBlob -ne '2095b43d4d8eb7ac855044af4cac5017070d6e4a') {
+if ($LASTEXITCODE -ne 0 -or $licenseBlob -ne '82f82f62eeb056c3c7498cf67ac95a5176a1589e') {
   throw "Invalid cached WinSparkle license. Remove the dedicated cache directory and retry: $cache"
 }
 foreach ($relativePath in $files.Keys) {

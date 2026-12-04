@@ -4,14 +4,17 @@ param(
   [string]$Tag,
   [string]$RimeTag = '1.18.0',
   [switch]$Prepared,
-  [switch]$Help
+  [switch]$PrebuiltWinSparkle,
+  [switch]$Help,
+  [string]$GitHubProxy = $env:ENDFIELD_GITHUB_PROXY,
+  [string]$BoostUrl = $env:ENDFIELD_BOOST_URL
 )
 
 $ErrorActionPreference = 'Stop'
 if ($Help) {
   @'
 Usage: build_release.bat [-Builder msbuild|xmake] [-Tag vX.Y.Z[-suffix]]
-                         [-RimeTag TAG] [-Prepared] [-Help]
+                         [-RimeTag TAG] [-Prepared] [-GitHubProxy URL] [-Help]
 Requires VS 2022 x86/x64/ARM/ARM64/ARM64EC tools, Git Bash, NuGet and NSIS.
 The batch wrapper automatically loads the VS environment. Set BOOST_ROOT to
 use an existing Boost source tree. Otherwise, the
@@ -42,6 +45,15 @@ function Require-File([string]$Path) {
 
 Push-Location -LiteralPath $repo
 try {
+  if ($GitHubProxy) {
+    $proxyBase = $GitHubProxy.TrimEnd('/')
+    if ($proxyBase -notmatch '^https?://[^/]+$') { throw "Invalid GitHub proxy URL: $GitHubProxy" }
+    $env:ENDFIELD_GITHUB_PROXY = $proxyBase
+    $env:GIT_CONFIG_COUNT = '1'
+    $env:GIT_CONFIG_KEY_0 = "url.$proxyBase/https://github.com/.insteadOf"
+    $env:GIT_CONFIG_VALUE_0 = 'https://github.com/'
+    Write-Host "Downloading GitHub content via $proxyBase"
+  }
   $release = Get-ReleaseVersion -Tag $Tag
   if (-not $Tag) {
     $shortSha = & git rev-parse --short HEAD
@@ -122,6 +134,7 @@ try {
   }
   Require-File $sevenZip
 
+  if ($PrebuiltWinSparkle) { $env:ENDFIELD_WINSPARKLE_PREBUILT = '1' }
   if (-not $Prepared) {
     & (Join-Path $PSScriptRoot 'Prepare-WinSparkle.ps1')
     if (-not (Test-Path -LiteralPath 'plum/rime-install' -PathType Leaf)) {
@@ -129,12 +142,36 @@ try {
     }
     if (-not (Test-Path -LiteralPath (Join-Path $env:BOOST_ROOT 'boost/version.hpp') -PathType Leaf)) {
       if ($env:BOOST_ROOT -ne (Join-Path $repo 'deps/boost_1_84_0')) { throw "No Boost source at $env:BOOST_ROOT." }
+      if (Test-Path -LiteralPath 'deps/boost_1_84_0.7z' -PathType Leaf) {
+        # Drop an interrupted download instead of extracting a truncated archive.
+        if ((Get-Item 'deps/boost_1_84_0.7z').Length -lt 50MB) { Remove-Item -LiteralPath 'deps/boost_1_84_0.7z' -Force }
+      }
       if (-not (Test-Path -LiteralPath 'deps/boost_1_84_0.7z' -PathType Leaf)) {
         New-Item -ItemType Directory -Force -Path 'deps' | Out-Null
         if ($PSVersionTable.PSEdition -eq 'Desktop') { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 }
-        Invoke-WebRequest -UseBasicParsing -Uri 'https://archives.boost.io/release/1.84.0/source/boost_1_84_0.7z' -OutFile 'deps/boost_1_84_0.7z'
+        $boostSource = if ($BoostUrl) { $BoostUrl } else { 'https://archives.boost.io/release/1.84.0/source/boost_1_84_0.7z' }
+        Write-Host "Downloading Boost from $boostSource"
+        Invoke-WebRequest -UseBasicParsing -Uri $boostSource -OutFile 'deps/boost_1_84_0.7z'
       }
-      Invoke-Checked $sevenZip @('x', '-y', '-odeps', 'deps/boost_1_84_0.7z')
+      if (-not (Test-Path -LiteralPath 'deps/boost_1_84_0' -PathType Container)) {
+        Invoke-Checked $sevenZip @('x', '-y', '-odeps', 'deps/boost_1_84_0.7z')
+        if ((Test-Path -LiteralPath 'deps/boost-1.84.0' -PathType Container) -and
+            -not (Test-Path -LiteralPath 'deps/boost_1_84_0' -PathType Container)) {
+          Move-Item -LiteralPath 'deps/boost-1.84.0' -Destination 'deps/boost_1_84_0'
+        }
+      }
+      # The GitHub release archive is modular; merge lib headers into boost/.
+      if (-not (Test-Path -LiteralPath (Join-Path $env:BOOST_ROOT 'boost/version.hpp') -PathType Leaf)) {
+        $headerRoot = Join-Path $env:BOOST_ROOT 'boost'
+        New-Item -ItemType Directory -Force -Path $headerRoot | Out-Null
+        foreach ($lib in Get-ChildItem (Join-Path $env:BOOST_ROOT 'libs') -Directory) {
+          $include = Join-Path $lib.FullName 'include/boost'
+          if (Test-Path -LiteralPath $include -PathType Container) {
+            Get-ChildItem -LiteralPath $include -Force | Copy-Item -Destination $headerRoot -Recurse -Force
+          }
+        }
+        Require-File (Join-Path $env:BOOST_ROOT 'boost/version.hpp')
+      }
     }
     Invoke-Checked './build.bat' @('release', 'boost', 'arm64')
     # get-rime checks for 7z in PATH and copies the required x86/x64 libraries.
@@ -172,7 +209,7 @@ try {
     $_.FullName.Substring((Join-Path $repo 'output').Length + 1)
   })
   if ($pdbs.Count -eq 0) { throw 'No PDBs were produced by the Release build.' }
-  $symbolStaging = Join-Path $repo 'output' ('.endfield-symbols-' + [guid]::NewGuid().ToString('N') + '.7z')
+  $symbolStaging = Join-Path (Join-Path $repo 'output') ('.endfield-symbols-' + [guid]::NewGuid().ToString('N') + '.7z')
   try {
     Push-Location (Join-Path $repo 'output')
     try { Invoke-Checked $sevenZip (@('a', '-t7z', $symbolStaging) + $pdbs) } finally { Pop-Location }
