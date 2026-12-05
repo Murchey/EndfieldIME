@@ -1,6 +1,20 @@
-name: Windows tag release
+name: Windows release
 
 on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号，例如 v0.18.0 或 v0.18.0-rc.1'
+        required: true
+        type: string
+      title:
+        description: '发布标题'
+        required: true
+        type: string
+      draft:
+        description: '保存为草稿（关闭则直接发布）'
+        default: false
+        type: boolean
   push:
     tags:
       - 'v[0-9]*.[0-9]*.[0-9]*'
@@ -10,32 +24,64 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-release-${{ github.ref }}
+  group: windows-release-${{ inputs.version || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   version:
     runs-on: ubuntu-latest
     outputs:
+      tag: ${{ steps.validate.outputs.tag }}
+      title: ${{ steps.validate.outputs.title }}
       prerelease: ${{ steps.validate.outputs.prerelease }}
+      draft: ${{ steps.validate.outputs.draft }}
+      commit: ${{ steps.validate.outputs.commit }}
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Validate Windows release version
+      - name: Validate version, title and release target
         id: validate
         shell: pwsh
+        env:
+          REQUEST_VERSION: ${{ inputs.version }}
+          REQUEST_TITLE: ${{ inputs.title }}
+          REQUEST_DRAFT: ${{ inputs.draft }}
         run: |
           . ./scripts/release/Release-Version.ps1
-          if ($env:GITHUB_REF_TYPE -ne 'tag') { throw 'Expected a tag.' }
-          $version = Get-ReleaseVersion -Tag $env:GITHUB_REF_NAME
+          $manual = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch'
+          $tag = if ($manual) { $env:REQUEST_VERSION.Trim() } else { $env:GITHUB_REF_NAME }
+          if (-not $tag) { throw 'A release version is required.' }
+          $version = Get-ReleaseVersion -Tag $tag
+          $title = if ($manual) { $env:REQUEST_TITLE.Trim() } else { "EndfieldIME $tag" }
+          if (-not $title -or $title.Length -gt 200 -or $title -match '[\x00-\x1f\x7f]') {
+            throw 'Release title must contain 1–200 characters on one line.'
+          }
+          $commit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve the selected commit.' }
+          # An existing version can only publish the exact commit it tags.
+          git show-ref --verify --quiet "refs/tags/$tag"
+          if ($LASTEXITCODE -eq 0) {
+            $target = git rev-parse "refs/tags/${tag}^{commit}"
+            if ($LASTEXITCODE -ne 0 -or $target -ne $commit) {
+              throw "Tag $tag already points to a different commit. Choose a new version or run from that tag."
+            }
+          } elseif ($LASTEXITCODE -ne 1) {
+            throw 'Could not inspect the release tag.'
+          }
+          $global:LASTEXITCODE = 0
+          "commit=$commit" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "title=$title" >> $env:GITHUB_OUTPUT
           "prerelease=$($version.Prerelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "draft=$(if ($manual) { $env:REQUEST_DRAFT } else { 'true' })" >> $env:GITHUB_OUTPUT
 
   build:
     needs: version
     uses: ./.github/workflows/ci.yml
     with:
-      release_tag: ${{ github.ref_name }}
+      release_tag: ${{ needs.version.outputs.tag }}
 
   release:
     needs: [version, build]
@@ -46,12 +92,12 @@ jobs:
       - name: Download this run's verified MSBuild artifact
         uses: actions/download-artifact@v4
         with:
-          name: endfieldime-windows-msbuild-${{ github.ref_name }}
+          name: endfieldime-windows-msbuild-${{ needs.version.outputs.tag }}
           path: dist
       - name: Verify release assets and checksums
         working-directory: dist
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           set -euo pipefail
           installer="EndfieldIME-${TAG}-windows-installer.exe"
@@ -61,17 +107,46 @@ jobs:
           test "$(wc -l < SHA256SUMS.txt)" -eq 2
           awk '{print $2}' SHA256SUMS.txt | diff - <(printf '%s\n' "$installer" "$symbols")
           sha256sum --check --strict SHA256SUMS.txt
-      - name: Create draft GitHub Release
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.version.outputs.tag }}
+          TITLE: ${{ needs.version.outputs.title }}
+          TARGET: ${{ needs.version.outputs.commit }}
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
+          DRAFT: ${{ needs.version.outputs.draft }}
         run: |
           set -euo pipefail
           extra=()
           if [[ "$PRERELEASE" == true ]]; then extra+=(--prerelease); fi
-          gh release create "$TAG" --verify-tag --draft --generate-notes \
-            --title "EndfieldIME $TAG" "${extra[@]}" \
+          if [[ "$DRAFT" == true ]]; then extra+=(--draft); fi
+          # Reserve the version before publishing. A competing tag must point
+          # to the same commit as the verified build.
+          tag_object=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" 2>/dev/null || true)
+          if [[ -z "$tag_object" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+              echo "The pushed release tag no longer exists" >&2
+              exit 1
+            fi
+            gh api --method POST "repos/$GH_REPO/git/refs" \
+              -f "ref=refs/tags/$TAG" -f "sha=$TARGET" >/dev/null || true
+            tag_object=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG")
+          fi
+          object_type=$(jq -r '.object.type' <<< "$tag_object")
+          object_sha=$(jq -r '.object.sha' <<< "$tag_object")
+          depth=0
+          while [[ "$object_type" == tag && "$depth" -lt 16 ]]; do
+            tag_object=$(gh api "repos/$GH_REPO/git/tags/$object_sha")
+            object_type=$(jq -r '.object.type' <<< "$tag_object")
+            object_sha=$(jq -r '.object.sha' <<< "$tag_object")
+            depth=$((depth + 1))
+          done
+          if [[ "$object_type" != commit || "$object_sha" != "$TARGET" ]]; then
+            echo "Release tag does not match the built commit" >&2
+            exit 1
+          fi
+          gh release create "$TAG" --verify-tag --generate-notes \
+            --title "$TITLE" "${extra[@]}" \
             "dist/EndfieldIME-${TAG}-windows-installer.exe" \
             "dist/EndfieldIME-${TAG}-symbols.7z" dist/SHA256SUMS.txt

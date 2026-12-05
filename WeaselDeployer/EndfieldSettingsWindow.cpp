@@ -115,6 +115,7 @@ enum : int {
   kImportCandidateFont,
   kResetCandidateFont,
   kSavePersonalization,
+  kCandidateSpacing = 3510,
 };
 
 struct NavDef {
@@ -938,6 +939,8 @@ void SettingsWindow::CreateControls() {
   AddButton(kHighlightColor, personalization, L"选择标记颜色…");
   AddEdit(kCandidateCount, personalization, ES_NUMBER | ES_AUTOHSCROLL);
   SendMessageW(controls_[kCandidateCount], EM_SETLIMITTEXT, 1, 0);
+  AddEdit(kCandidateSpacing, personalization, ES_NUMBER | ES_AUTOHSCROLL);
+  SendMessageW(controls_[kCandidateSpacing], EM_SETLIMITTEXT, 2, 0);
   AddButton(kImportCandidateFont, personalization, L"导入并使用字体…");
   AddButton(kResetCandidateFont, personalization, L"恢复方案字体");
   AddButton(kSavePersonalization, personalization, L"保存设置");
@@ -1131,8 +1134,9 @@ void SettingsWindow::Layout() {
     Place(kTextHighlight, {left, S(245), controls_right, S(278)});
     Place(kHighlightColor, {left, S(285), left + S(162), S(319)});
     Place(kCandidateCount, {left + S(138), S(340), left + S(188), S(372)});
-    Place(kImportCandidateFont, {left, S(474), left + S(183), S(508)});
-    Place(kResetCandidateFont, {left + S(193), S(474), left + S(342), S(508)});
+    Place(kCandidateSpacing, {left + S(138), S(378), left + S(188), S(410)});
+    Place(kImportCandidateFont, {left, S(498), left + S(183), S(532)});
+    Place(kResetCandidateFont, {left + S(193), S(498), left + S(342), S(532)});
     Place(kSavePersonalization,
           {right - primary_w, page_bottom - button_h, right, page_bottom});
   }
@@ -1354,6 +1358,7 @@ void SettingsWindow::SyncAppearanceControls() {
   check(kInlinePreedit, appearance_.inline_preedit);
   check(kTextHighlight, appearance_.text_only_highlight);
   SetDlgItemInt(dialog_, kCandidateCount, appearance_.candidate_count, FALSE);
+  SetDlgItemInt(dialog_, kCandidateSpacing, appearance_.candidate_spacing, FALSE);
   check(kMotionOff, appearance_.motion == 0);
   check(kMotionLight, appearance_.motion == 1);
   check(kMotionFull, appearance_.motion == 2);
@@ -1487,6 +1492,10 @@ void SettingsWindow::ReadDraft() {
   const UINT count = GetDlgItemInt(dialog_, kCandidateCount, &count_valid, FALSE);
   if (count_valid && count <= 9)
     appearance_.candidate_count = static_cast<int>(count);
+  BOOL spacing_valid = FALSE;
+  const UINT spacing = GetDlgItemInt(dialog_, kCandidateSpacing, &spacing_valid, FALSE);
+  if (spacing_valid && spacing <= 40)
+    appearance_.candidate_spacing = static_cast<int>(spacing);
   if (SendMessageW(controls_[kMotionOff], BM_GETCHECK, 0, 0) == BST_CHECKED)
     appearance_.motion = 0;
   else if (SendMessageW(controls_[kMotionLight], BM_GETCHECK, 0, 0) ==
@@ -2458,7 +2467,7 @@ bool SettingsWindow::OnCommand(int id, int notification) {
     InvalidateRect(dialog_, nullptr, FALSE);
     return TRUE;
   }
-  if (id == kCandidateCount && notification == EN_CHANGE) {
+  if ((id == kCandidateCount || id == kCandidateSpacing) && notification == EN_CHANGE) {
     if (ready_) {
       dirty_ = true;
       UpdatePreview();
@@ -3308,14 +3317,18 @@ void SettingsWindow::DrawPersonalization(HDC dc, const RECT& content) {
              palette_.ink);
   DrawTextIn(dc, font_tiny_, L"1–9；0 使用方案设置",
              {left + S(198), S(341), options_right, S(372)}, palette_.ink2);
-  DrawRule(dc, left, S(394), right, palette_.rule);
-  DrawSection(dc, left, S(410), L"TYPEFACE", L"候选字体");
+  DrawTextIn(dc, font_ui_, L"候选词间距", {left, S(378), left + S(132), S(410)},
+             palette_.ink);
+  DrawTextIn(dc, font_tiny_, L"0–40；默认 10",
+             {left + S(198), S(379), options_right, S(410)}, palette_.ink2);
+  DrawRule(dc, left, S(420), right, palette_.rule);
+  DrawSection(dc, left, S(434), L"TYPEFACE", L"候选字体");
   DrawTextIn(dc, font_small_, candidate_font_label_.empty() ? L"当前：方案默认字体" :
                  L"当前：" + candidate_font_label_,
-             {left, S(449), right, S(472)}, palette_.ink2,
+             {left, S(473), right, S(496)}, palette_.ink2,
              DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
   DrawTextIn(dc, font_tiny_, L"支持 TTF 和 OTF。导入后立即应用，不安装为系统字体。",
-             {left, S(518), right, S(544)}, palette_.ink2);
+             {left, S(542), right, S(568)}, palette_.ink2);
   DrawSection(dc, preview_frame_.left, S(103), L"PREVIEW", L"候选预览");
   FillRect(dc, &preview_frame_, brush_panel_);
   brush = CreateSolidBrush(palette_.rule);

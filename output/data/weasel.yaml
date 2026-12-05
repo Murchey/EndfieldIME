@@ -51,7 +51,7 @@ style:
     margin_x: 12
     margin_y: 12
     spacing: 10
-    candidate_spacing: 5
+    candidate_spacing: 10
     hilite_spacing: 4
     hilite_padding: 2
     round_corner: 4   #别名 hilited_corner_radius

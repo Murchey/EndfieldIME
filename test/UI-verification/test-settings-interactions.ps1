@@ -13,6 +13,8 @@ public static class EFInteractions {
  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int command);
  [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h,int id);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode,EntryPoint="SendMessageW")] public static extern IntPtr SendMessageString(IntPtr h,uint m,IntPtr w,string value);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode,EntryPoint="SendMessageW")] public static extern IntPtr SendMessageBuffer(IntPtr h,uint m,IntPtr w,System.Text.StringBuilder value);
  public static IntPtr Find(uint pid,string text,IntPtr parent) {
    IntPtr result=IntPtr.Zero;
    EnumProc cb=(h,l)=>{uint id;GetWindowThreadProcessId(h,out id);var b=new StringBuilder(512);GetWindowText(h,b,512);if(id==pid && b.ToString()==text && (parent==IntPtr.Zero || IsWindowVisible(h)) && !(text=="关闭" && h==GetDlgItem(parent,2))){result=h;return false;}return true;};
@@ -96,3 +98,22 @@ foreach($motion in @(@('关闭',0),@('轻量',1),@('完整',2))){
   'PASS light/dark switch keeps motion level '+$motion[1]
  }finally{if(-not $state.Process.HasExited){$state.Process.Kill()};$state.Process.Dispose()}
 }
+$env:ENDFIELD_SETTINGS_PAGE='personalization'
+$state=Open-TestWindow
+try{
+ [void](Click-Label $state '输入与候选')
+ $spacing=[EFInteractions]::GetDlgItem($state.Window,3510)
+ if($spacing -eq [IntPtr]::Zero){throw 'Candidate spacing control missing'}
+ foreach($value in @(0,24,40,10)){
+  [void][EFInteractions]::SendMessageString($spacing,0x000C,[IntPtr]::Zero,[string]$value)
+  $buffer=New-Object System.Text.StringBuilder(32)
+  [void][EFInteractions]::SendMessageBuffer($spacing,0x000D,[IntPtr]32,$buffer)
+  if($buffer.ToString() -ne [string]$value){throw ('Candidate spacing text did not change to '+$value+', got '+$buffer.ToString())}
+  [void](Click-Label $state '保存设置')
+  $saved=[IO.File]::ReadAllText($appearance)
+  if($saved -notmatch ('(?m)^candidate_spacing: '+$value+'$')){throw ('Candidate spacing did not persist value='+$value+' config='+$saved)}
+ }
+ [void][EFInteractions]::PostMessage($state.Window,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
+ if(-not $state.Process.WaitForExit(2000)){throw 'Saved spacing window did not close'}
+ 'PASS candidate spacing 0/24/40/10 persists from the settings page'
+}finally{if(-not $state.Process.HasExited){$state.Process.Kill()};$state.Process.Dispose()}

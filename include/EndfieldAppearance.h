@@ -59,6 +59,7 @@ struct EndfieldAppearance {
   // Rime menu/page_size patch: 0 follows the deployed configuration (no patch),
   // 1..9 writes patch/menu/page_size into default.custom.yaml.
   int candidate_count = 7;
+  int candidate_spacing = 10;  // Logical pixels, scaled with candidate DPI.
   // Internal bookkeeping for that patch, never shown by a settings surface:
   // which value this product wrote and which user-authored value it replaced.
   // A count of 0 restores the captured value (or removes only our own key) so
@@ -101,6 +102,7 @@ inline bool ValidEndfieldAppearance(const EndfieldAppearance& p) {
          p.motion >= kEndfieldMotionOff && p.motion <= kEndfieldMotionFull &&
          p.highlight_rgb >= 0 && p.highlight_rgb <= 0xffffff &&
          ValidEndfieldCandidateCount(p.candidate_count) &&
+         p.candidate_spacing >= 0 && p.candidate_spacing <= 40 &&
          (p.page_size_owned == 0 || p.page_size_owned == 1) &&
          p.page_size_previous >= -1 && p.page_size_previous <= 999 &&
          p.page_size_applied >= -1 &&
@@ -128,7 +130,7 @@ inline EndfieldAppearance ReadEndfieldAppearance(std::istream& in) {
       "layout",        "contours",   "motion",         "inline_preedit",
       "text_only_highlight",         "highlight_rgb",  "candidate_count",
       "page_size_owned",             "page_size_previous",
-      "page_size_applied"};
+      "page_size_applied", "candidate_spacing"};
   int* values[] = {&version,
                    &p.theme,
                    &p.color_mode,
@@ -142,7 +144,8 @@ inline EndfieldAppearance ReadEndfieldAppearance(std::istream& in) {
                    &p.candidate_count,
                    &p.page_size_owned,
                    &p.page_size_previous,
-                   &p.page_size_applied};
+                   &p.page_size_applied,
+                   &p.candidate_spacing};
   constexpr unsigned kKeyCount = sizeof(keys) / sizeof(keys[0]);
   auto trim = [](std::string_view v) -> std::string_view {
     const auto first = v.find_first_not_of(" \t\r");
@@ -200,6 +203,7 @@ inline void WriteEndfieldAppearance(std::ostream& out,
       << "\ntext_only_highlight: " << int(p.text_only_highlight)
       << "\nhighlight_rgb: " << p.highlight_rgb
       << "\ncandidate_count: " << p.candidate_count
+      << "\ncandidate_spacing: " << p.candidate_spacing
       << "\npage_size_owned: " << p.page_size_owned
       << "\npage_size_previous: " << p.page_size_previous
       << "\npage_size_applied: " << p.page_size_applied << '\n';
@@ -269,6 +273,7 @@ inline void ApplyEndfieldAppearance(
   // preference is palette-independent; which reveal a renderer paints for the
   // classic skin is its own explicit decision.
   s.endfield_motion = NormalizeEndfieldMotion(p.motion);
+  s.candidate_spacing = p.candidate_spacing;
   if (p.theme == 1) {
     if (p.font_point && s.font_point > 0)
       s.font_point = p.font_point;

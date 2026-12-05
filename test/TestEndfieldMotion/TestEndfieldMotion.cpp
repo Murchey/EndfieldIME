@@ -165,6 +165,17 @@ void TestAppearanceFileDefaults() {
   CHECK(defaults.inline_preedit);
   CHECK(defaults.text_only_highlight);
   CHECK_EQ(defaults.candidate_count, 7);
+  CHECK_EQ(defaults.candidate_spacing, 10);
+  for (int spacing : {0, 10, 40}) {
+    const auto saved = ParseAppearance("version: 1\ncandidate_spacing: " +
+                                       std::to_string(spacing) + "\n");
+    CHECK_EQ(saved.candidate_spacing, spacing);
+    weasel::UIStyle style;
+    weasel::ApplyEndfieldAppearance(style, saved, false, false);
+    CHECK_EQ(style.candidate_spacing, spacing);
+  }
+  CHECK_EQ(ParseAppearance("version: 1\ncandidate_spacing: 41\n").candidate_spacing, 10);
+  CHECK_EQ(ParseAppearance("version: 1\ncandidate_spacing: -1\n").candidate_spacing, 10);
   const auto explicitly_off = ParseAppearance(
       "version: 1\ninline_preedit: 0\ntext_only_highlight: 0\ncandidate_count: 0\n");
   CHECK(!explicitly_off.inline_preedit);
@@ -257,6 +268,7 @@ void TestAppearanceWriterRoundTrip() {
   p.layout = 1;
   p.contours = false;
   p.motion = weasel::kEndfieldMotionLight;
+  p.candidate_spacing = 23;
 
   std::ostringstream out;
   weasel::WriteEndfieldAppearance(out, p);
@@ -271,6 +283,7 @@ void TestAppearanceWriterRoundTrip() {
   CHECK_EQ(q.layout, 1);
   CHECK(!q.contours);
   CHECK_EQ(q.motion, 1);
+  CHECK_EQ(q.candidate_spacing, 23);
 
   // An old reader (six scalar keys) accepts the file, ignores the added line
   // and still sees the same skin and contours. It cannot see motion.
