@@ -15,9 +15,9 @@ for /f "usebackq tokens=1-3 delims=." %%a in ("%~dp0VERSION") do (
   if not defined VERSION_MINOR set VERSION_MINOR=%%b
   if not defined VERSION_PATCH set VERSION_PATCH=%%c
 )
-if not defined VERSION_MAJOR set VERSION_MAJOR=0
-if not defined VERSION_MINOR set VERSION_MINOR=17
-if not defined VERSION_PATCH set VERSION_PATCH=4
+if not defined VERSION_MAJOR set VERSION_MAJOR=1
+if not defined VERSION_MINOR set VERSION_MINOR=0
+if not defined VERSION_PATCH set VERSION_PATCH=0
 
 if not defined WEASEL_VERSION set WEASEL_VERSION=%VERSION_MAJOR%.%VERSION_MINOR%.%VERSION_PATCH%
 if not defined WEASEL_BUILD set WEASEL_BUILD=0

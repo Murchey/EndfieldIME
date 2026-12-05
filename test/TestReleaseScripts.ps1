@@ -15,8 +15,8 @@ $stable = Get-ReleaseVersion 'v12.34.56'
 if ($stable.Version -ne '12.34.56' -or $stable.ArtifactVersion -ne 'v12.34.56' -or $stable.Build -ne 0 -or $stable.Prerelease) {
   throw 'Stable tag did not resolve to the expected resource and artifact versions.'
 }
-$rc = Get-ReleaseVersion '0.17.4-rc.1'
-if ($rc.Version -ne '0.17.4' -or $rc.ArtifactVersion -ne '0.17.4-rc.1' -or -not $rc.Prerelease) {
+$rc = Get-ReleaseVersion '1.0.0-rc.1'
+if ($rc.Version -ne '1.0.0' -or $rc.ArtifactVersion -ne '1.0.0-rc.1' -or -not $rc.Prerelease) {
   throw 'Prerelease tag lost version or prerelease metadata.'
 }
 $defaultVersion = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '../VERSION') -Raw).Trim()

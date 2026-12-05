@@ -37,6 +37,7 @@ VIAddVersionKey /LANG=2052 "CompanyName" "Murchey"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "Copyleft RIME Developers"
 VIAddVersionKey /LANG=2052 "FileDescription" "終末地輸入法"
 VIAddVersionKey /LANG=2052 "FileVersion" "${WEASEL_VERSION}.${WEASEL_BUILD}"
+VIAddVersionKey /LANG=2052 "ProductVersion" "${WEASEL_VERSION}.${WEASEL_BUILD}"
 
 !define MUI_ICON ..\resource\weasel.ico
 SetCompressor /SOLID lzma
