@@ -1,0 +1,113 @@
+#pragma once
+
+#include "ManagementCenter.h"
+
+#include <EndfieldAppearance.h>
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace weasel::deployer {
+
+struct SchemaItem {
+  std::string id;
+  std::wstring name;
+  std::wstring author;
+  std::wstring description;
+  bool selected = false;
+};
+
+struct DictionaryItem {
+  std::wstring name;
+};
+
+struct BackupFileItem {
+  std::wstring name;
+  std::uintmax_t size = 0;
+  std::string checksum;
+};
+
+using BackupManifestItem = BackupFileItem;
+
+// All functions are synchronous and report failure through |error|. They never
+// throw. Owners that need maintenance take the host callbacks so the deployer
+// keeps its single security and sequencing model.
+bool LoadSchemas(std::vector<SchemaItem>* result, std::wstring* error);
+bool ApplySchemas(const ManagementCenterCallbacks& callbacks,
+                  const std::vector<std::string>& selected,
+                  std::wstring* error);
+
+bool LoadDictionaries(std::vector<DictionaryItem>* result,
+                      std::wstring* snapshot_dir,
+                      std::wstring* error);
+bool BackupDictionary(const ManagementCenterCallbacks& callbacks,
+                      const std::wstring& name,
+                      std::wstring* snapshot_path,
+                      std::wstring* error);
+bool RestoreDictionary(const ManagementCenterCallbacks& callbacks,
+                       const std::wstring& snapshot_path,
+                       std::wstring* error);
+bool ExportDictionary(const ManagementCenterCallbacks& callbacks,
+                      const std::wstring& name,
+                      const std::filesystem::path& text_file,
+                      int* count,
+                      std::wstring* error);
+bool ImportDictionary(const ManagementCenterCallbacks& callbacks,
+                      const std::wstring& name,
+                      const std::filesystem::path& text_file,
+                      int* count,
+                      std::wstring* error);
+
+bool ListBackupFiles(const ManagementCenterCallbacks& callbacks,
+                     std::vector<BackupFileItem>* result,
+                     std::wstring* error);
+bool CreateBackup(const ManagementCenterCallbacks& callbacks,
+                  const std::vector<std::wstring>& names,
+                  const std::filesystem::path& parent,
+                  std::filesystem::path* created,
+                  std::wstring* error);
+bool ReadBackupManifest(const std::filesystem::path& manifest,
+                        std::vector<BackupManifestItem>* result,
+                        std::wstring* error);
+bool RestoreBackup(const ManagementCenterCallbacks& callbacks,
+                   HWND owner,
+                   const std::filesystem::path& manifest,
+                   const std::vector<std::wstring>& names,
+                   std::wstring* status,
+                   std::wstring* error);
+
+// Import is intentionally the same safe flow that the legacy entry used:
+// dependencies and conflicts are checked before a confirmation, and no
+// existing file is overwritten.
+bool ImportRecipes(const ManagementCenterCallbacks& callbacks,
+                   HWND owner,
+                   bool folder,
+                   std::wstring* status,
+                   std::wstring* error);
+
+bool ApplyAppearance(const ManagementCenterCallbacks& callbacks,
+                     const EndfieldAppearance& appearance,
+                     const std::string& light_scheme,
+                     const std::string& dark_scheme,
+                     std::wstring* error);
+
+std::filesystem::path PickFolder(HWND owner,
+                                 const wchar_t* title,
+                                 std::wstring* error);
+std::filesystem::path PickOpenFile(HWND owner,
+                                   const wchar_t* title,
+                                   const wchar_t* pattern,
+                                   const wchar_t* label,
+                                   std::wstring* error);
+std::filesystem::path PickSaveFile(HWND owner,
+                                   const wchar_t* title,
+                                   const wchar_t* pattern,
+                                   const wchar_t* label,
+                                   const wchar_t* default_name,
+                                   std::wstring* error);
+
+const wchar_t* SairaLicenseText();
+
+}  // namespace weasel::deployer

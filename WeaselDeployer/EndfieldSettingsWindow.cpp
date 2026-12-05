@@ -1,0 +1,3353 @@
+#include "stdafx.h"
+#include "EndfieldSettingsWindow.h"
+
+#include "ManagementService.h"
+
+#include <EndfieldAppearance.h>
+#include <WeaselConstants.h>
+#include <WeaselUI.h>
+#include <WeaselUtility.h>
+#include <WeaselStyleColor.h>
+#include <RimeWithWeasel.h>
+#include "../WeaselUI/EndfieldContours.h"
+#include "../WeaselUI/EndfieldMotion.h"
+#include "UIStyleSettings.h"
+#include "resource.h"
+
+#include <commctrl.h>
+#include <uxtheme.h>
+#include <windowsx.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+#pragma comment(lib, "comctl32.lib")
+#pragma comment(lib, "uxtheme.lib")
+#pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "shell32.lib")
+
+namespace weasel::deployer {
+namespace {
+
+constexpr wchar_t kWindowTitle[] = L"EndfieldIME | 设置";
+constexpr int kBaseWidth = 1120;
+constexpr int kBaseHeight = 720;
+constexpr int kMinWidth = 1000;
+constexpr int kMinHeight = 660;
+constexpr int kNavWidth = 248;
+constexpr int kAlways = 99;
+
+enum : int {
+  kNavFirst = 3001,
+  kNavLast = kNavFirst + 4,
+
+  kThemeEndfield = 3020,
+  kThemeClassic,
+  kColorSystem = 3030,
+  kColorLight,
+  kColorDark,
+  kSchemeTargetLight = 3040,
+  kSchemeTargetDark,
+  kSchemeList,
+  kLayoutInherit = 3050,
+  kLayoutVertical,
+  kLayoutHorizontal,
+  kLayoutVerticalText,
+  kFullscreen,
+  kInheritFont,
+  kFontPoint,
+  kLargeFont,
+  kContours,
+  kMotionOff = 3060,
+  kMotionLight,
+  kMotionFull,
+  kSaveAppearance = 3070,
+  kResetAppearance,
+  kReplayPreview,
+
+  kSchemaList = 3100,
+  kSchemaDesc,
+  kSchemaHotkeys,
+  kSchemaApply,
+  kSchemaToggle,
+  kImportFolder,
+  kImportFile,
+  kSchemaRefresh,
+
+  kDictList = 3200,
+  kDictBackup,
+  kDictRestore,
+  kDictExport,
+  kDictImport,
+  kDictRefresh,
+
+  kBackupList = 3300,
+  kBackupAll,
+  kBackupNone,
+  kBackupCreate,
+  kBackupPick,
+  kBackupRestore,
+  kBackupCancel,
+  kBackupRefresh,
+
+  kClassicSettings = 3400,
+  kOpenDataFolder,
+  kFontLicense,
+};
+
+struct NavDef {
+  const wchar_t* number;
+  const wchar_t* english;
+  const wchar_t* chinese;
+};
+
+constexpr NavDef kNavs[] = {
+    {L"01", L"APPEARANCE", L"外观与动效"},
+    {L"02", L"SCHEMAS", L"方案与导入"},
+    {L"03", L"DICTIONARY", L"用户词典"},
+    {L"04", L"BACKUP", L"备份与恢复"},
+    {L"05", L"ADVANCED", L"高级与兼容"},
+};
+
+constexpr const wchar_t* kPageEnglish[] = {L"APPEARANCE", L"SCHEMAS",
+                                           L"DICTIONARY", L"BACKUP",
+                                           L"ADVANCED"};
+constexpr const wchar_t* kPageChinese[] = {L"外观与动效", L"方案与导入",
+                                           L"用户词典", L"备份与恢复",
+                                           L"高级与兼容"};
+
+struct Palette {
+  COLORREF paper = RGB(0xf4, 0xf4, 0xf2);
+  COLORREF panel = RGB(0xff, 0xff, 0xff);
+  COLORREF ink = RGB(0x16, 0x16, 0x16);
+  COLORREF ink2 = RGB(0x5c, 0x5c, 0x5c);
+  COLORREF rule = RGB(0xd9, 0xd9, 0xd6);
+  COLORREF chip = RGB(0xe4, 0xe4, 0xe0);
+  COLORREF signal = RGB(0xff, 0xfa, 0x00);
+  COLORREF onSignal = RGB(0x16, 0x16, 0x16);
+  COLORREF trace = RGB(0x16, 0x16, 0x16);
+  COLORREF danger = RGB(0xb3, 0x26, 0x1e);
+  COLORREF nav = RGB(0x16, 0x16, 0x16);
+  COLORREF navText = RGB(0xed, 0xed, 0xed);
+  COLORREF navMuted = RGB(0x8d, 0x8d, 0x8a);
+  COLORREF navHover = RGB(0x29, 0x29, 0x27);
+  bool dark = false;
+  bool high_contrast = false;
+};
+
+COLORREF Blend(COLORREF a, COLORREF b, double amount) {
+  const auto mix = [amount](int x, int y) {
+    return static_cast<int>(std::lround(x * (1.0 - amount) + y * amount));
+  };
+  return RGB(mix(GetRValue(a), GetRValue(b)),
+             mix(GetGValue(a), GetGValue(b)),
+             mix(GetBValue(a), GetBValue(b)));
+}
+
+std::wstring WindowText(HWND window) {
+  const int length = GetWindowTextLengthW(window);
+  std::wstring value(static_cast<size_t>(length) + 1, L'\0');
+  if (length > 0)
+    GetWindowTextW(window, value.data(), length + 1);
+  value.resize(static_cast<size_t>(length));
+  return value;
+}
+
+UINT WindowDpi(HWND window) {
+  using GetDpi = UINT(WINAPI*)(HWND);
+  static auto get_dpi = reinterpret_cast<GetDpi>(
+      GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+  if (get_dpi)
+    return get_dpi(window);
+  HDC dc = GetDC(window);
+  const int dpi = dc ? GetDeviceCaps(dc, LOGPIXELSX) : 96;
+  if (dc)
+    ReleaseDC(window, dc);
+  return dpi > 0 ? static_cast<UINT>(dpi) : 96;
+}
+
+std::wstring FormatBytes(uintmax_t bytes) {
+  wchar_t buffer[64] = {};
+  if (bytes >= 1024ull * 1024ull)
+    swprintf_s(buffer, L"%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+  else if (bytes >= 1024ull)
+    swprintf_s(buffer, L"%.1f KB", static_cast<double>(bytes) / 1024.0);
+  else
+    swprintf_s(buffer, L"%llu B", static_cast<unsigned long long>(bytes));
+  return buffer;
+}
+
+bool SystemDarkMode() {
+  return IsUserDarkMode() != FALSE;
+}
+
+class SettingsWindow {
+ public:
+  SettingsWindow(HWND owner,
+                 const ManagementCenterCallbacks& callbacks,
+                 SettingsPage initial)
+      : owner_(owner), callbacks_(callbacks), page_(initial) {}
+  ~SettingsWindow() {
+    preview_.reset();
+    DestroyFonts();
+    DestroyBrushes();
+    if (font_resource_)
+      RemoveFontMemResourceEx(font_resource_);
+  }
+
+  INT_PTR DoModal() {
+    BuildTemplate();
+    const INT_PTR result = DialogBoxIndirectParamW(
+        GetModuleHandleW(nullptr),
+        reinterpret_cast<const DLGTEMPLATE*>(template_.data()), owner_, Proc,
+        reinterpret_cast<LPARAM>(this));
+    return result;
+  }
+
+ private:
+  static constexpr DWORD kDialogStyle =
+      WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX |
+      WS_CLIPCHILDREN | DS_SETFONT | DS_MODALFRAME;
+
+  static LRESULT CALLBACK ButtonSubclass(HWND window,
+                                         UINT message,
+                                         WPARAM wparam,
+                                         LPARAM lparam,
+                                         UINT_PTR id,
+                                         DWORD_PTR ref);
+
+  static INT_PTR CALLBACK Proc(HWND dialog,
+                               UINT message,
+                               WPARAM wparam,
+                               LPARAM lparam) {
+    auto* self = reinterpret_cast<SettingsWindow*>(
+        GetWindowLongPtrW(dialog, DWLP_USER));
+    if (message == WM_INITDIALOG) {
+      self = reinterpret_cast<SettingsWindow*>(lparam);
+      SetWindowLongPtrW(dialog, DWLP_USER,
+                        reinterpret_cast<LONG_PTR>(self));
+      self->dialog_ = dialog;
+      self->Init();
+      return TRUE;
+    }
+    if (!self)
+      return FALSE;
+    switch (message) {
+      case WM_COMMAND:
+        return self->OnCommand(LOWORD(wparam), HIWORD(wparam));
+      case WM_PAINT:
+        self->OnPaint();
+        return TRUE;
+      case WM_ERASEBKGND:
+        return TRUE;
+      case WM_DRAWITEM:
+        return self->OnDrawItem(reinterpret_cast<DRAWITEMSTRUCT*>(lparam));
+      case WM_CTLCOLORLISTBOX:
+      case WM_CTLCOLOREDIT:
+        return reinterpret_cast<INT_PTR>(self->OnCtlColor(reinterpret_cast<HDC>(wparam)));
+      case WM_CTLCOLORSTATIC:
+        return reinterpret_cast<INT_PTR>(self->OnCtlColor(reinterpret_cast<HDC>(wparam)));
+      case WM_SIZE:
+        self->OnSize();
+        return TRUE;
+      case WM_WINDOWPOSCHANGED:
+        self->PositionPreview();
+        return FALSE;
+      case WM_GETMINMAXINFO:
+        self->OnMinMaxInfo(reinterpret_cast<MINMAXINFO*>(lparam));
+        return TRUE;
+      case WM_DPICHANGED:
+        self->OnDpiChanged(HIWORD(wparam),
+                           reinterpret_cast<RECT*>(lparam));
+        return TRUE;
+      case WM_SETTINGCHANGE:
+      case WM_THEMECHANGED:
+      case WM_DISPLAYCHANGE:
+        self->OnSystemAppearanceChanged();
+        return TRUE;
+      case WM_CLOSE:
+        self->RequestClose();
+        return TRUE;
+      case WM_DESTROY:
+        self->OnDestroy();
+        return TRUE;
+      default:
+        return FALSE;
+    }
+  }
+
+  static void AppendWord(std::vector<BYTE>& bytes, WORD value) {
+    const size_t offset = bytes.size();
+    bytes.resize(offset + sizeof(value));
+    std::memcpy(bytes.data() + offset, &value, sizeof(value));
+  }
+
+  static void AppendWide(std::vector<BYTE>& bytes, const wchar_t* value) {
+    for (; *value; ++value)
+      AppendWord(bytes, static_cast<WORD>(*value));
+    AppendWord(bytes, 0);
+  }
+
+  static void AlignDword(std::vector<BYTE>& bytes) {
+    while ((bytes.size() & 3) != 0)
+      bytes.push_back(0);
+  }
+
+  void BuildTemplate() {
+    DLGTEMPLATE dialog{};
+    dialog.style = kDialogStyle | WS_VISIBLE;
+    dialog.cdit = 0;
+    dialog.cx = 620;
+    dialog.cy = 420;
+    template_.resize(sizeof(dialog));
+    std::memcpy(template_.data(), &dialog, sizeof(dialog));
+    AppendWord(template_, 0);
+    AppendWord(template_, 0);
+    AppendWide(template_, kWindowTitle);
+    AppendWord(template_, 9);
+    AppendWide(template_, L"Microsoft YaHei UI");
+  }
+
+  void Init();
+  void OnDestroy();
+  void RequestClose();
+  void OnPaint();
+  void Layout();
+  void OnSize();
+  void PositionPreview();
+  void OnMinMaxInfo(MINMAXINFO* info);
+  void OnDpiChanged(int dpi, const RECT* suggested);
+  void OnSystemAppearanceChanged();
+  bool OnCommand(int id, int notification);
+  bool OnDrawItem(const DRAWITEMSTRUCT* item);
+  HBRUSH OnCtlColor(HDC dc);
+
+  int S(int value) const {
+    return MulDiv(static_cast<int>(std::lround(value * scale_)), dpi_, 96);
+  }
+  void UpdateLayoutScale();
+  void CenterWindow(HWND window, HWND owner);
+  void SyncAppearanceControls();
+  void UpdateThemeAfterDraft();
+
+  void LoadSaira();
+  void CreateFonts();
+  void DestroyFonts();
+  void InitPalette();
+  void RecreateBrushes();
+  void DestroyBrushes();
+  void ApplyWindowTheme();
+  void ApplyListTheme();
+
+  void CreateControls();
+  HWND AddButton(int id, SettingsPage page, const wchar_t* text);
+  HWND AddList(int id, SettingsPage page, bool multi_select);
+  HWND AddEdit(int id, SettingsPage page, DWORD style);
+  void Place(int id, const RECT& rect);
+  void ShowForPage();
+  void SwitchPage(SettingsPage page);
+  void UpdateNavChecks();
+  void UpdateControlState();
+  void SetDefaultButton();
+  void SetFocusForPage();
+
+  void LoadAppearance();
+  void LoadStyleSettings();
+  void ReloadBaseStyles();
+  void PopulateSchemes();
+  void UpdateSchemeSelection();
+  void ReadDraft();
+  void ResetDraft();
+  void UpdatePreview();
+  void SaveAppearance();
+
+  void ReloadSchemas();
+  void PopulateSchemas();
+  void UpdateSchemaDetails();
+  void ApplySchemaSelection();
+  void ImportRecipes(bool folder);
+
+  void ReloadDictionaries();
+  void PopulateDictionaries();
+  void UpdateDictionaryDetails();
+  void BackupDictionary();
+  void RestoreDictionary();
+  void ExportDictionary();
+  void ImportDictionary();
+
+  void ReloadBackupFiles();
+  void PopulateBackupList();
+  void CreateBackupArchive();
+  void ReadBackupManifest();
+  void RestoreBackupArchive();
+  void ExitRestoreMode();
+  std::vector<std::wstring> SelectedBackupNames() const;
+
+  void OpenClassicSettings();
+  void OpenDataFolder();
+  void ShowFontLicense();
+
+  void SetStatus(std::wstring text, bool error = false);
+  bool BeginBusy(const std::wstring& text);
+  void EndBusy();
+
+  void DrawNav(HDC dc, const RECT& rect);
+  void DrawHeader(HDC dc, const RECT& rect);
+  void DrawAppearance(HDC dc, const RECT& content);
+  void DrawSchemas(HDC dc, const RECT& content);
+  void DrawDictionary(HDC dc, const RECT& content);
+  void DrawBackup(HDC dc, const RECT& content);
+  void DrawEmptyState(HDC dc, const RECT& frame, const wchar_t* message);
+  void DrawAdvanced(HDC dc, const RECT& content);
+  void DrawFooter(HDC dc, const RECT& content);
+  void DrawSection(HDC dc, int x, int y, const wchar_t* english,
+                   const wchar_t* chinese);
+  void DrawTextIn(HDC dc, HFONT font, const std::wstring& text,
+                  RECT rect, COLORREF color, UINT flags = DT_LEFT | DT_VCENTER |
+                                                            DT_SINGLELINE |
+                                                            DT_NOPREFIX,
+                  int extra = 0);
+  void DrawRule(HDC dc, int x1, int y, int x2, COLORREF color);
+  void FillCut(HDC dc, const RECT& rect, COLORREF fill, int cut,
+               COLORREF border = CLR_NONE);
+  void DrawFocus(HDC dc, const RECT& rect);
+  void DrawCheck(HDC dc, const RECT& rect, bool checked);
+  void DrawHatch(HDC dc, const RECT& rect);
+  void DrawContours(HDC dc, const RECT& rect, COLORREF color,
+                    int corner, int count);
+  void DrawButton(const DRAWITEMSTRUCT* item);
+  void DrawListItem(const DRAWITEMSTRUCT* item);
+  void DrawEmptyList(HDC dc, const RECT& frame);
+  HFONT FontFor(HFONT font) const;
+  int EffectiveFontPoint() const;
+  const ColorSchemeInfo* FindScheme(const std::string& id) const;
+
+  HWND dialog_ = nullptr;
+  HWND owner_ = nullptr;
+  ManagementCenterCallbacks callbacks_;
+  std::vector<BYTE> template_;
+  SettingsPage page_;
+  std::map<int, HWND> controls_;
+  std::map<int, SettingsPage> control_page_;
+  std::map<int, bool> hot_;
+  std::map<int, bool> checked_;
+  std::map<int, ULONGLONG> hover_start_;
+
+  int dpi_ = 96;
+  double scale_ = 1.0;
+  Palette palette_;
+  HFONT font_ui_ = nullptr;
+  HFONT font_ui_bold_ = nullptr;
+  HFONT font_small_ = nullptr;
+  HFONT font_heading_ = nullptr;
+  HFONT font_title_ = nullptr;
+  HFONT font_eyebrow_ = nullptr;
+  HFONT font_num_ = nullptr;
+  HFONT font_num_big_ = nullptr;
+  HFONT font_nav_cn_ = nullptr;
+  HFONT font_nav_en_ = nullptr;
+  HFONT font_tiny_ = nullptr;
+  HBRUSH brush_paper_ = nullptr;
+  HBRUSH brush_panel_ = nullptr;
+  HBRUSH brush_chip_ = nullptr;
+  HBRUSH brush_nav_ = nullptr;
+  HANDLE font_resource_ = nullptr;
+  std::wstring saira_face_ = L"Bahnschrift";
+
+  std::unique_ptr<UIStyleSettings> style_settings_;
+  std::vector<ColorSchemeInfo> schemes_;
+  std::string light_scheme_;
+  std::string dark_scheme_;
+  bool scheme_target_dark_ = false;
+  weasel::UIStyle light_style_;
+  weasel::UIStyle dark_style_;
+
+  weasel::EndfieldAppearance appearance_;
+  bool dirty_ = false;
+  bool busy_ = false;
+  bool ready_ = false;
+  int forced_theme_ = 0;  // 0 system, 1 light, 2 dark
+
+  std::unique_ptr<weasel::UI> preview_;
+  RECT preview_host_{};
+
+  std::vector<SchemaItem> schemas_;
+  std::vector<DictionaryItem> dictionaries_;
+  std::wstring snapshot_dir_;
+  std::vector<BackupFileItem> backup_files_;
+  std::vector<BackupManifestItem> manifest_items_;
+  std::filesystem::path manifest_path_;
+  bool restore_mode_ = false;
+
+  RECT client_{};
+  RECT nav_{};
+  RECT content_{};
+  RECT header_{};
+  RECT footer_{};
+  RECT list_frame_{};
+  RECT detail_rule_{};
+  RECT preview_frame_{};
+  RECT section_rects_[3]{};
+
+  std::wstring status_;
+  std::wstring preview_note_;
+  bool status_error_ = false;
+  bool schemas_loaded_ = false;
+  bool dictionaries_loaded_ = false;
+  bool backup_loaded_ = false;
+};
+
+// ---------------------------------------------------------------------------
+// Window lifecycle
+
+void SettingsWindow::Init() {
+  const HWND parent = GetParent(dialog_);
+  if (GetWindowLongPtrW(dialog_, GWL_STYLE) & WS_MINIMIZEBOX)
+    SetWindowLongPtrW(dialog_, GWL_STYLE,
+                      GetWindowLongPtrW(dialog_, GWL_STYLE) & ~WS_MINIMIZEBOX);
+
+  dpi_ = WindowDpi(dialog_);
+
+  const wchar_t* forced = _wgetenv(L"ENDFIELD_SETTINGS_THEME");
+  if (forced && _wcsicmp(forced, L"light") == 0)
+    forced_theme_ = 1;
+  else if (forced && _wcsicmp(forced, L"dark") == 0)
+    forced_theme_ = 2;
+
+  const wchar_t* forced_page = _wgetenv(L"ENDFIELD_SETTINGS_PAGE");
+  if (forced_page) {
+    if (_wcsicmp(forced_page, L"schemas") == 0)
+      page_ = SettingsPage::Schemas;
+    else if (_wcsicmp(forced_page, L"dictionary") == 0)
+      page_ = SettingsPage::Dictionary;
+    else if (_wcsicmp(forced_page, L"backup") == 0)
+      page_ = SettingsPage::Backup;
+    else if (_wcsicmp(forced_page, L"advanced") == 0)
+      page_ = SettingsPage::Advanced;
+    else if (_wcsicmp(forced_page, L"appearance") == 0)
+      page_ = SettingsPage::Appearance;
+  }
+
+  LoadSaira();
+  LoadAppearance();
+  LoadStyleSettings();
+  InitPalette();
+  CenterWindow(dialog_, owner_);
+  UpdateLayoutScale();
+  CreateFonts();
+  RecreateBrushes();
+  CreateControls();
+  SyncAppearanceControls();
+  PopulateSchemes();
+  UpdateSchemeSelection();
+  ApplyWindowTheme();
+  ApplyListTheme();
+  Layout();
+  SetWindowTextW(dialog_, kWindowTitle);
+
+  preview_ = std::make_unique<weasel::UI>();
+  if (!preview_->Create(dialog_, true)) {
+    preview_.reset();
+  } else {
+    auto& context = preview_->ctx();
+    context.preedit = weasel::Text(L"endfield");
+    context.preedit.attributes.emplace_back(0, 8, weasel::HIGHLIGHTED);
+    context.cinfo.currentPage = 0;
+    context.cinfo.totalPages = 2;
+    context.cinfo.is_last_page = false;
+    context.cinfo.highlighted = 0;
+    context.cinfo.labels = {weasel::Text(L"1"), weasel::Text(L"2"),
+                            weasel::Text(L"3"), weasel::Text(L"4")};
+    context.cinfo.candies = {weasel::Text(L"终末地"), weasel::Text(L"候选"),
+                             weasel::Text(L"界面"), weasel::Text(L"设计")};
+    context.cinfo.comments = {weasel::Text(L"Endfield"),
+                              weasel::Text(L"hòu xuǎn"),
+                              weasel::Text(L"jiè miàn"),
+                              weasel::Text(L"shè jì")};
+    auto& status = preview_->status();
+    status.composing = true;
+    status.schema_name = L"输入预览";
+    status.schema_id = L"endfield_settings_preview";
+    preview_->style().client_caps |= weasel::INLINE_PREEDIT_CAPABLE;
+  }
+
+  ready_ = true;
+  UpdateNavChecks();
+  UpdateControlState();
+  ShowForPage();
+  SwitchPage(page_);
+  SetFocusForPage();
+}
+
+void SettingsWindow::OnDestroy() {
+  preview_.reset();
+  if (font_resource_) {
+    RemoveFontMemResourceEx(font_resource_);
+    font_resource_ = nullptr;
+  }
+}
+
+void SettingsWindow::LoadSaira() {
+  const HRSRC resource = FindResourceW(
+      GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDR_SAIRA_FONT), RT_RCDATA);
+  if (!resource)
+    return;
+  const DWORD size = SizeofResource(nullptr, resource);
+  const HGLOBAL loaded = LoadResource(nullptr, resource);
+  void* data = loaded ? LockResource(loaded) : nullptr;
+  if (!data || !size)
+    return;
+  DWORD count = 0;
+  font_resource_ = AddFontMemResourceEx(data, size, nullptr, &count);
+  if (font_resource_ && count)
+    saira_face_ = L"Saira";
+}
+
+void SettingsWindow::CreateFonts() {
+  DestroyFonts();
+  const auto font = [this](int px, int weight, const wchar_t* face) {
+    return CreateFontW(-S(px), 0, 0, 0, weight, FALSE, FALSE, FALSE,
+                       DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                       CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
+  };
+  font_ui_ = font(14, FW_NORMAL, L"Microsoft YaHei");
+  font_ui_bold_ = font(15, FW_SEMIBOLD, L"Microsoft YaHei");
+  font_small_ = font(12, FW_NORMAL, L"Microsoft YaHei");
+  font_heading_ = font(22, FW_BOLD, L"Microsoft YaHei");
+  font_title_ = font(30, FW_BOLD, L"Microsoft YaHei");
+  font_eyebrow_ = font(11, FW_SEMIBOLD, saira_face_.c_str());
+  font_num_ = font(13, FW_NORMAL, saira_face_.c_str());
+  font_num_big_ = font(24, FW_BOLD, saira_face_.c_str());
+  font_nav_cn_ = font(17, FW_BOLD, L"Microsoft YaHei");
+  font_nav_en_ = font(10, FW_SEMIBOLD, saira_face_.c_str());
+  font_tiny_ = font(10, FW_NORMAL, L"Microsoft YaHei");
+  for (const auto& item : controls_)
+    SendMessageW(item.second, WM_SETFONT,
+                 reinterpret_cast<WPARAM>(item.first == kFontPoint ||
+                                                  item.first == kSchemaDesc ||
+                                                  item.first == kSchemaHotkeys
+                                              ? font_ui_
+                                              : font_ui_),
+                 TRUE);
+}
+
+void SettingsWindow::DestroyFonts() {
+  for (HFONT* font : {&font_ui_, &font_ui_bold_, &font_small_, &font_heading_,
+                      &font_title_, &font_eyebrow_, &font_num_,
+                      &font_num_big_, &font_nav_cn_, &font_nav_en_,
+                      &font_tiny_}) {
+    if (*font)
+      DeleteObject(*font);
+    *font = nullptr;
+  }
+}
+
+void SettingsWindow::InitPalette() {
+  const bool system_dark = SystemDarkMode();
+  bool dark = system_dark;
+  if (forced_theme_ == 1)
+    dark = false;
+  else if (forced_theme_ == 2)
+    dark = true;
+  else if (appearance_.theme == 1)
+    dark = appearance_.color_mode == 2 ||
+           (appearance_.color_mode == 0 && system_dark);
+  palette_ = Palette{};
+  palette_.dark = dark;
+  palette_.high_contrast = weasel::EndfieldHighContrast();
+  if (palette_.high_contrast) {
+    palette_.paper = GetSysColor(COLOR_WINDOW);
+    palette_.panel = GetSysColor(COLOR_WINDOW);
+    palette_.ink = GetSysColor(COLOR_WINDOWTEXT);
+    palette_.ink2 = GetSysColor(COLOR_GRAYTEXT);
+    palette_.rule = GetSysColor(COLOR_BTNSHADOW);
+    palette_.chip = GetSysColor(COLOR_BTNFACE);
+    palette_.signal = GetSysColor(COLOR_HIGHLIGHT);
+    palette_.onSignal = GetSysColor(COLOR_HIGHLIGHTTEXT);
+    palette_.trace = GetSysColor(COLOR_WINDOWTEXT);
+    palette_.danger = GetSysColor(COLOR_WINDOWTEXT);
+    palette_.nav = GetSysColor(COLOR_BTNFACE);
+    palette_.navText = GetSysColor(COLOR_BTNTEXT);
+    palette_.navMuted = GetSysColor(COLOR_GRAYTEXT);
+    palette_.navHover = GetSysColor(COLOR_BTNHIGHLIGHT);
+    return;
+  }
+  if (!dark)
+    return;
+  palette_.paper = RGB(0x19, 0x19, 0x19);
+  palette_.panel = RGB(0x22, 0x22, 0x22);
+  palette_.ink = RGB(0xed, 0xed, 0xed);
+  palette_.ink2 = RGB(0xa3, 0xa3, 0xa3);
+  palette_.rule = RGB(0x35, 0x35, 0x35);
+  palette_.chip = RGB(0x2e, 0x2e, 0x2e);
+  palette_.trace = RGB(0xff, 0xfa, 0x00);
+  palette_.navHover = RGB(0x28, 0x28, 0x25);
+}
+
+void SettingsWindow::RecreateBrushes() {
+  DestroyBrushes();
+  brush_paper_ = CreateSolidBrush(palette_.paper);
+  brush_panel_ = CreateSolidBrush(palette_.panel);
+  brush_chip_ = CreateSolidBrush(palette_.chip);
+  brush_nav_ = CreateSolidBrush(palette_.nav);
+}
+
+void SettingsWindow::DestroyBrushes() {
+  for (HBRUSH* brush : {&brush_paper_, &brush_panel_, &brush_chip_,
+                        &brush_nav_}) {
+    if (*brush)
+      DeleteObject(*brush);
+    *brush = nullptr;
+  }
+}
+
+void SettingsWindow::ApplyWindowTheme() {
+  const bool dark = palette_.dark && !palette_.high_contrast;
+  using SetAttribute = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+  HMODULE module = GetModuleHandleW(L"dwmapi.dll");
+  if (!module)
+    module = LoadLibraryW(L"dwmapi.dll");
+  if (!module)
+    return;
+  auto set_attribute = reinterpret_cast<SetAttribute>(
+      GetProcAddress(module, "DwmSetWindowAttribute"));
+  if (!set_attribute)
+    return;
+  BOOL enabled = dark ? TRUE : FALSE;
+  if (FAILED(set_attribute(dialog_, 20, &enabled, sizeof(enabled))))
+    set_attribute(dialog_, 19, &enabled, sizeof(enabled));
+}
+
+void SettingsWindow::ApplyListTheme() {
+  const wchar_t* theme = palette_.dark ? L"DarkMode_Explorer" : L"Explorer";
+  for (const int id : {kSchemeList, kSchemaList, kDictList, kBackupList}) {
+    auto it = controls_.find(id);
+    if (it != controls_.end())
+      SetWindowTheme(it->second, theme, nullptr);
+  }
+  for (const int id : {kSchemaDesc, kSchemaHotkeys, kFontPoint}) {
+    auto it = controls_.find(id);
+    if (it != controls_.end())
+      SetWindowTheme(it->second, palette_.dark ? L"DarkMode_Explorer" : L"Explorer",
+                     nullptr);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Control construction and layout
+
+HWND SettingsWindow::AddButton(int id, SettingsPage page,
+                               const wchar_t* text) {
+  HWND button = CreateWindowExW(
+      0, L"BUTTON", text,
+      WS_CHILD | WS_TABSTOP | BS_OWNERDRAW | BS_CHECKBOX | WS_CLIPSIBLINGS,
+      0, 0, 0, 0,
+      dialog_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+      GetModuleHandleW(nullptr), nullptr);
+  SendMessageW(button, WM_SETFONT, reinterpret_cast<WPARAM>(font_ui_), TRUE);
+  controls_[id] = button;
+  control_page_[id] = page;
+  SetWindowSubclass(button, ButtonSubclass, static_cast<UINT_PTR>(id),
+                    reinterpret_cast<DWORD_PTR>(this));
+  return button;
+}
+
+HWND SettingsWindow::AddList(int id, SettingsPage page, bool multi_select) {
+  DWORD style = WS_CHILD | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY |
+                LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT |
+                LBS_HASSTRINGS | WS_CLIPSIBLINGS;
+  if (multi_select)
+    style |= LBS_MULTIPLESEL;
+  HWND list = CreateWindowExW(
+      0, L"LISTBOX", L"", style, 0, 0, 0, 0, dialog_,
+      reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+      GetModuleHandleW(nullptr), nullptr);
+  SendMessageW(list, WM_SETFONT, reinterpret_cast<WPARAM>(font_ui_), TRUE);
+  SendMessageW(list, LB_SETITEMHEIGHT, 0, S(32));
+  controls_[id] = list;
+  control_page_[id] = page;
+  return list;
+}
+
+HWND SettingsWindow::AddEdit(int id, SettingsPage page, DWORD style) {
+  HWND edit = CreateWindowExW(
+      0, L"EDIT", L"", WS_CHILD | WS_TABSTOP | style | WS_CLIPSIBLINGS, 0, 0,
+      0, 0, dialog_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+      GetModuleHandleW(nullptr), nullptr);
+  SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(font_ui_), TRUE);
+  controls_[id] = edit;
+  control_page_[id] = page;
+  return edit;
+}
+
+void SettingsWindow::CreateControls() {
+  for (int i = 0; i < 5; ++i)
+    AddButton(kNavFirst + i, static_cast<SettingsPage>(kAlways), kNavs[i].chinese);
+  AddButton(IDCANCEL, static_cast<SettingsPage>(kAlways), L"关闭");
+
+  AddButton(kThemeEndfield, SettingsPage::Appearance, L"终末地");
+  AddButton(kThemeClassic, SettingsPage::Appearance, L"经典");
+  AddButton(kColorSystem, SettingsPage::Appearance, L"跟随系统");
+  AddButton(kColorLight, SettingsPage::Appearance, L"浅色");
+  AddButton(kColorDark, SettingsPage::Appearance, L"深色");
+  AddButton(kSchemeTargetLight, SettingsPage::Appearance, L"浅色配色");
+  AddButton(kSchemeTargetDark, SettingsPage::Appearance, L"深色配色");
+  AddList(kSchemeList, SettingsPage::Appearance, false);
+  AddButton(kLayoutInherit, SettingsPage::Appearance, L"继承");
+  AddButton(kLayoutVertical, SettingsPage::Appearance, L"纵向");
+  AddButton(kLayoutHorizontal, SettingsPage::Appearance, L"横向");
+  AddButton(kLayoutVerticalText, SettingsPage::Appearance, L"竖排");
+  AddButton(kFullscreen, SettingsPage::Appearance, L"全屏候选");
+  AddButton(kInheritFont, SettingsPage::Appearance, L"继承方案字号");
+  AddEdit(kFontPoint, SettingsPage::Appearance,
+          ES_NUMBER | ES_AUTOHSCROLL | ES_CENTER);
+  AddButton(kLargeFont, SettingsPage::Appearance, L"大字 24 pt");
+  AddButton(kContours, SettingsPage::Appearance, L"显示角落等高线");
+  AddButton(kMotionOff, SettingsPage::Appearance, L"关闭");
+  AddButton(kMotionLight, SettingsPage::Appearance, L"轻量");
+  AddButton(kMotionFull, SettingsPage::Appearance, L"完整");
+  AddButton(kSaveAppearance, SettingsPage::Appearance, L"保存外观");
+  AddButton(kResetAppearance, SettingsPage::Appearance, L"恢复默认");
+  AddButton(kReplayPreview, SettingsPage::Appearance, L"重播动画");
+
+  AddList(kSchemaList, SettingsPage::Schemas, false);
+  AddEdit(kSchemaDesc, SettingsPage::Schemas,
+          ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL);
+  AddEdit(kSchemaHotkeys, SettingsPage::Schemas, ES_READONLY | ES_AUTOHSCROLL);
+  AddButton(kSchemaToggle, SettingsPage::Schemas, L"启用 / 停用");
+  AddButton(kImportFolder, SettingsPage::Schemas, L"导入方案文件夹");
+  AddButton(kImportFile, SettingsPage::Schemas, L"导入单个 YAML");
+  AddButton(kSchemaRefresh, SettingsPage::Schemas, L"刷新");
+  AddButton(kSchemaApply, SettingsPage::Schemas, L"应用方案");
+
+  AddList(kDictList, SettingsPage::Dictionary, false);
+  AddButton(kDictBackup, SettingsPage::Dictionary, L"备份快照");
+  AddButton(kDictRestore, SettingsPage::Dictionary, L"恢复快照");
+  AddButton(kDictExport, SettingsPage::Dictionary, L"导出词条");
+  AddButton(kDictImport, SettingsPage::Dictionary, L"导入词条");
+  AddButton(kDictRefresh, SettingsPage::Dictionary, L"刷新");
+
+  AddList(kBackupList, SettingsPage::Backup, true);
+  AddButton(kBackupAll, SettingsPage::Backup, L"全选");
+  AddButton(kBackupNone, SettingsPage::Backup, L"全不选");
+  AddButton(kBackupRefresh, SettingsPage::Backup, L"刷新");
+  AddButton(kBackupCreate, SettingsPage::Backup, L"创建备份…");
+  AddButton(kBackupPick, SettingsPage::Backup, L"读取备份清单…");
+  AddButton(kBackupRestore, SettingsPage::Backup, L"开始恢复所选");
+  AddButton(kBackupCancel, SettingsPage::Backup, L"返回文件列表");
+
+  AddButton(kClassicSettings, SettingsPage::Advanced, L"打开经典设置");
+  AddButton(kOpenDataFolder, SettingsPage::Advanced, L"打开用户数据目录");
+  AddButton(kFontLicense, SettingsPage::Advanced, L"查看 Saira 字体许可");
+
+  UpdateControlState();
+}
+
+void SettingsWindow::Place(int id, const RECT& rect) {
+  auto it = controls_.find(id);
+  if (it == controls_.end())
+    return;
+  SetWindowPos(it->second, nullptr, rect.left, rect.top, rect.right - rect.left,
+               rect.bottom - rect.top,
+               SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
+void SettingsWindow::Layout() {
+  if (!dialog_)
+    return;
+  GetClientRect(dialog_, &client_);
+  const int nav_width = S(kNavWidth);
+  nav_ = {0, 0, nav_width, client_.bottom};
+  content_ = {nav_width, 0, client_.right, client_.bottom};
+  header_ = {content_.left + S(36), S(12),
+             content_.right - S(36), S(80)};
+  footer_ = {content_.left + S(36), client_.bottom - S(70),
+             content_.right - S(36), client_.bottom};
+
+  const int left = content_.left + S(36);
+  const int right = content_.right - S(36);
+  const int width = right - left;
+  const int top = S(96);
+  const int footer_line = footer_.top;
+  const int page_bottom = footer_line - S(12);
+  const int gap = S(8);
+  const int small_h = S(32);
+  const int button_h = S(34);
+  const int primary_w = S(142);
+
+  for (int i = 0; i < 5; ++i) {
+    const int y = S(150) + i * (S(64) + S(8));
+    Place(kNavFirst + i, {S(12), y, nav_.right - S(12), y + S(64)});
+  }
+
+  if (page_ == SettingsPage::Appearance) {
+    const int left_w = S(440);
+    const int right_x = left + left_w + S(28);
+    const int right_w = right - right_x;
+    const int half = (left_w - gap) / 2;
+    const int third = (left_w - gap * 2) / 3;
+    const int quarter = (left_w - gap * 3) / 4;
+
+    Place(kThemeEndfield, {left, S(132), left + half, S(166)});
+    Place(kThemeClassic,
+          {left + half + gap, S(132), left + left_w, S(166)});
+    Place(kColorSystem, {left, S(196), left + third, S(228)});
+    Place(kColorLight,
+          {left + third + gap, S(196), left + third * 2 + gap,
+           S(228)});
+    Place(kColorDark,
+          {left + (third + gap) * 2, S(196), left + left_w, S(228)});
+    Place(kLayoutInherit, {left, S(282), left + quarter, S(316)});
+    Place(kLayoutVertical,
+          {left + quarter + gap, S(282), left + quarter * 2 + gap,
+           S(316)});
+    Place(kLayoutHorizontal,
+          {left + (quarter + gap) * 2, S(282),
+           left + quarter * 3 + gap * 2, S(316)});
+    Place(kLayoutVerticalText,
+          {left + (quarter + gap) * 3, S(282), left + left_w,
+           S(316)});
+    Place(kFullscreen, {left, S(324), left + S(150),
+                        S(350)});
+    Place(kInheritFont, {left, S(370), left + S(150),
+                         S(398)});
+    Place(kFontPoint, {left + S(158), S(370),
+                       left + S(214), S(398)});
+    Place(kLargeFont, {left + S(224), S(370),
+                       left + S(330), S(398)});
+    Place(kContours, {left, S(404), left + S(240),
+                      S(430)});
+    Place(kMotionOff, {left, S(486), left + third, S(520)});
+    Place(kMotionLight,
+          {left + third + gap, S(486), left + third * 2 + gap,
+           S(520)});
+    Place(kMotionFull,
+          {left + (third + gap) * 2, S(486), left + left_w,
+           S(520)});
+    Place(kResetAppearance,
+          {left, page_bottom - button_h, left + S(112), page_bottom});
+    Place(kSaveAppearance,
+          {left + left_w - primary_w, page_bottom - button_h, left + left_w,
+           page_bottom});
+
+    Place(kReplayPreview, {right - S(104), S(104), right, S(132)});
+    preview_frame_ = {right_x, S(138), right, S(344)};
+    preview_host_ = {preview_frame_.left + S(1),
+                     preview_frame_.top + S(1),
+                     preview_frame_.right - S(1),
+                     preview_frame_.bottom - S(1)};
+    const int scheme_half = (right_w - gap) / 2;
+    Place(kSchemeTargetLight,
+          {right_x, S(394), right_x + scheme_half, S(424)});
+    Place(kSchemeTargetDark,
+          {right_x + scheme_half + gap, S(394), right, S(424)});
+    Place(kSchemeList, {right_x, S(430), right, S(590)});
+  } else if (page_ == SettingsPage::Schemas) {
+    const int list_w = S(500);
+    list_frame_ = {left, top, left + list_w, page_bottom - S(46)};
+    Place(kSchemaList,
+          {list_frame_.left + 1, list_frame_.top + 1, list_frame_.right - 1,
+           list_frame_.bottom - 1});
+    const int detail_x = list_frame_.right + S(28);
+    detail_rule_ = {detail_x - S(14), top, detail_x - S(13),
+                    page_bottom - S(46)};
+    Place(kSchemaDesc, {detail_x, S(190), right, S(410)});
+    Place(kSchemaHotkeys, {detail_x, S(440), right, S(468)});
+    Place(kSchemaToggle, {left, page_bottom - button_h, left + S(110),
+                          page_bottom});
+    Place(kImportFolder,
+          {left + S(118), page_bottom - button_h,
+           left + S(268), page_bottom});
+    Place(kImportFile,
+          {left + S(276), page_bottom - button_h,
+           left + S(426), page_bottom});
+    Place(kSchemaRefresh,
+          {left + S(434), page_bottom - button_h,
+           left + S(500), page_bottom});
+    Place(kSchemaApply,
+          {right - primary_w, page_bottom - button_h, right, page_bottom});
+  } else if (page_ == SettingsPage::Dictionary) {
+    const int list_w = S(500);
+    list_frame_ = {left, top, left + list_w, page_bottom - S(46)};
+    Place(kDictList,
+          {list_frame_.left + 1, list_frame_.top + 1, list_frame_.right - 1,
+           list_frame_.bottom - 1});
+    const int detail_x = list_frame_.right + S(28);
+    detail_rule_ = {detail_x - S(14), top, detail_x - S(13),
+                    page_bottom - S(46)};
+    int y = S(200);
+    const int action_w = right - detail_x;
+    for (int id : {kDictBackup, kDictRestore, kDictExport, kDictImport}) {
+      Place(id, {detail_x, y, detail_x + action_w, y + button_h});
+      y += button_h + S(10);
+    }
+    Place(kDictRefresh, {left, page_bottom - button_h, left + S(100),
+                         page_bottom});
+  } else if (page_ == SettingsPage::Backup) {
+    const int list_w = S(560);
+    list_frame_ = {left, top, left + list_w, page_bottom - S(56)};
+    Place(kBackupList,
+          {list_frame_.left + 1, list_frame_.top + 1, list_frame_.right - 1,
+           list_frame_.bottom - 1});
+    const int detail_x = list_frame_.right + S(28);
+    detail_rule_ = {detail_x - S(14), top, detail_x - S(13),
+                    list_frame_.bottom};
+    const int action_w = right - detail_x;
+    const int y = S(286);
+    Place(kBackupCreate, {detail_x, y, right, y + button_h});
+    Place(kBackupRestore, {detail_x, y, right, y + button_h});
+    Place(kBackupPick, {detail_x, y + button_h + S(10), right, y + button_h * 2 + S(10)});
+    Place(kBackupCancel, {detail_x, y + button_h + S(10), right, y + button_h * 2 + S(10)});
+    Place(kBackupAll, {left, page_bottom - button_h, left + S(86),
+                       page_bottom});
+    Place(kBackupNone,
+          {left + S(94), page_bottom - button_h, left + S(190),
+           page_bottom});
+    Place(kBackupRefresh,
+          {left + S(198), page_bottom - button_h, left + S(288),
+           page_bottom});
+  } else if (page_ == SettingsPage::Advanced) {
+    Place(kClassicSettings, {left, S(224), left + S(210), S(258)});
+    Place(kOpenDataFolder, {left, S(268), left + S(210), S(302)});
+    Place(kFontLicense, {left, S(312), left + S(240), S(346)});
+  }
+
+  auto close = controls_.find(IDCANCEL);
+  if (close != controls_.end())
+    Place(IDCANCEL, {right - S(96), footer_.top + S(6), right,
+                     footer_.top + S(36)});
+
+  ShowForPage();
+  InvalidateRect(dialog_, nullptr, FALSE);
+  if (page_ == SettingsPage::Appearance)
+    UpdateControlState();
+  PositionPreview();
+}
+
+void SettingsWindow::ShowForPage() {
+  for (const auto& item : controls_) {
+    const auto page = control_page_.find(item.first);
+    const bool always = page == control_page_.end() ||
+                        static_cast<int>(page->second) == kAlways;
+    bool visible = always || page->second == page_;
+    if (item.first == kBackupCreate || item.first == kBackupPick)
+      visible = visible && !restore_mode_;
+    if (item.first == kBackupRestore || item.first == kBackupCancel)
+      visible = visible && restore_mode_;
+    if (item.first == kSchemaList && schemas_.empty())
+      visible = false;
+    if (item.first == kDictList && dictionaries_.empty())
+      visible = false;
+    if (item.first == kSchemeList && schemes_.empty())
+      visible = false;
+    if (item.first == kBackupList && (restore_mode_ ? manifest_items_.empty() : backup_files_.empty()))
+      visible = false;
+    if ((item.first == kSchemaDesc || item.first == kSchemaHotkeys) && schemas_.empty())
+      visible = false;
+    ShowWindow(item.second, visible ? SW_SHOW : SW_HIDE);
+  }
+}
+
+void SettingsWindow::OnSize() {
+  if (!dialog_ || !ready_)
+    return;
+  const double before = scale_;
+  UpdateLayoutScale();
+  if (std::fabs(before - scale_) > 0.005) {
+    CreateFonts();
+    RecreateBrushes();
+  }
+  Layout();
+}
+
+void SettingsWindow::SwitchPage(SettingsPage page) {
+  if (page < SettingsPage::Appearance || page > SettingsPage::Advanced)
+    return;
+  page_ = page;
+  if (page == SettingsPage::Schemas && !schemas_loaded_)
+    ReloadSchemas();
+  if (page == SettingsPage::Dictionary && !dictionaries_loaded_)
+    ReloadDictionaries();
+  if (page == SettingsPage::Backup && !backup_loaded_)
+    ReloadBackupFiles();
+  UpdateNavChecks();
+  status_.clear();
+  status_error_ = false;
+  ShowForPage();
+  Layout();
+  SetDefaultButton();
+  SetFocusForPage();
+  if (page == SettingsPage::Appearance)
+    UpdatePreview();
+  else if (preview_)
+    preview_->Hide();
+  InvalidateRect(dialog_, nullptr, FALSE);
+}
+
+void SettingsWindow::UpdateNavChecks() {
+  for (int i = 0; i < 5; ++i) {
+    auto it = controls_.find(kNavFirst + i);
+    if (it == controls_.end())
+      continue;
+    SendMessageW(it->second, BM_SETCHECK,
+                 static_cast<WPARAM>(static_cast<int>(page_) == i ? BST_CHECKED
+                                                                  : BST_UNCHECKED),
+                 0);
+  }
+}
+
+void SettingsWindow::UpdateControlState() {
+  if (!controls_.count(kInheritFont) || !controls_.count(kFullscreen))
+    return;
+  const bool endfield = appearance_.theme == 1;
+  const bool can_read_style = style_settings_ != nullptr;
+  for (int id : {kColorSystem, kColorLight, kColorDark, kLayoutInherit,
+                 kLayoutVertical, kLayoutHorizontal, kLayoutVerticalText,
+                 kFullscreen, kInheritFont, kFontPoint, kLargeFont, kContours,
+                 kMotionOff, kMotionLight, kMotionFull, kSaveAppearance}) {
+    auto it = controls_.find(id);
+    if (it != controls_.end())
+      EnableWindow(it->second, endfield || id == kSaveAppearance);
+  }
+  auto scheme = controls_.find(kSchemeList);
+  if (scheme != controls_.end())
+    EnableWindow(scheme->second, can_read_style);
+  const bool inherit =
+      SendMessageW(controls_[kInheritFont], BM_GETCHECK, 0, 0) == BST_CHECKED;
+  EnableWindow(controls_[kFontPoint], endfield && !inherit);
+  const bool concrete =
+      SendMessageW(controls_[kLayoutInherit], BM_GETCHECK, 0, 0) != BST_CHECKED;
+  EnableWindow(controls_[kFullscreen], endfield && concrete);
+}
+
+void SettingsWindow::SetDefaultButton() {
+  int id = IDCANCEL;
+  switch (page_) {
+    case SettingsPage::Appearance:
+      id = kSaveAppearance;
+      break;
+    case SettingsPage::Schemas:
+      id = kSchemaApply;
+      break;
+    case SettingsPage::Backup:
+      id = restore_mode_ ? kBackupRestore : kBackupCreate;
+      break;
+    case SettingsPage::Dictionary:
+      id = kDictList;
+      break;
+    case SettingsPage::Advanced:
+      id = kClassicSettings;
+      break;
+  }
+  SendMessageW(dialog_, DM_SETDEFID, static_cast<WPARAM>(id), 0);
+}
+
+void SettingsWindow::SetFocusForPage() {
+  HWND target = controls_.count(kNavFirst + static_cast<int>(page_))
+                    ? controls_[kNavFirst + static_cast<int>(page_)]
+                    : nullptr;
+  if (page_ == SettingsPage::Appearance && controls_.count(kThemeEndfield))
+    target = controls_[kThemeEndfield];
+  if (target)
+    SetFocus(target);
+}
+
+// ---------------------------------------------------------------------------
+// Appearance state and preview
+
+void SettingsWindow::LoadAppearance() {
+  appearance_ = weasel::LoadEndfieldAppearance();
+  appearance_.motion = weasel::NormalizeEndfieldMotion(appearance_.motion);
+}
+
+void SettingsWindow::SyncAppearanceControls() {
+  if (!controls_.count(kThemeEndfield))
+    return;
+  const auto check = [&](int id, bool checked) {
+    SendMessageW(controls_[id], BM_SETCHECK,
+                 checked ? BST_CHECKED : BST_UNCHECKED, 0);
+  };
+  check(kThemeEndfield, appearance_.theme == 1);
+  check(kThemeClassic, appearance_.theme == 0);
+  check(kColorSystem, appearance_.color_mode == 0);
+  check(kColorLight, appearance_.color_mode == 1);
+  check(kColorDark, appearance_.color_mode == 2);
+  check(kSchemeTargetLight, !scheme_target_dark_);
+  check(kSchemeTargetDark, scheme_target_dark_);
+  const int layout = appearance_.layout;
+  check(kLayoutInherit, layout < 0);
+  check(kLayoutVertical, layout >= 0 && layout % 3 == 0);
+  check(kLayoutHorizontal, layout >= 0 && layout % 3 == 1);
+  check(kLayoutVerticalText, layout >= 0 && layout % 3 == 2);
+  check(kFullscreen, layout >= 3);
+  check(kInheritFont, appearance_.font_point == 0);
+  check(kContours, appearance_.contours);
+  check(kMotionOff, appearance_.motion == 0);
+  check(kMotionLight, appearance_.motion == 1);
+  check(kMotionFull, appearance_.motion == 2);
+  SendMessageW(controls_[kFontPoint], EM_SETLIMITTEXT, 2, 0);
+  SetDlgItemInt(dialog_, kFontPoint,
+                static_cast<UINT>(appearance_.font_point == 0
+                                      ? EffectiveFontPoint()
+                                      : appearance_.font_point),
+                FALSE);
+  UpdateControlState();
+}
+
+void SettingsWindow::LoadStyleSettings() {
+  auto* levers = rime_get_api()->find_module("levers");
+  if (!levers)
+    return;
+  auto* api = reinterpret_cast<RimeLeversApi*>(levers->get_api());
+  if (!api)
+    return;
+  style_settings_ = std::make_unique<UIStyleSettings>();
+  if (!style_settings_->settings() ||
+      !api->load_settings(style_settings_->settings())) {
+    style_settings_.reset();
+    return;
+  }
+  style_settings_->GetPresetColorSchemes(&schemes_);
+  light_scheme_ = style_settings_->GetActiveColorScheme();
+  dark_scheme_ = style_settings_->GetDarkColorScheme();
+  ReloadBaseStyles();
+  PopulateSchemes();
+  UpdateSchemeSelection();
+}
+
+void SettingsWindow::ReloadBaseStyles() {
+  if (!style_settings_)
+    return;
+  style_settings_->SelectColorScheme(light_scheme_);
+  style_settings_->LoadPreviewStyle(&light_style_);
+  const std::string dark = dark_scheme_.empty() ? light_scheme_ : dark_scheme_;
+  style_settings_->SelectColorScheme(dark);
+  style_settings_->LoadPreviewStyle(&dark_style_);
+  style_settings_->SelectColorScheme(light_scheme_);
+}
+
+void SettingsWindow::PopulateSchemes() {
+  auto it = controls_.find(kSchemeList);
+  if (it == controls_.end())
+    return;
+  HWND list = it->second;
+  SendMessageW(list, LB_RESETCONTENT, 0, 0);
+  for (size_t i = 0; i < schemes_.size(); ++i) {
+    const auto name = u8tow(schemes_[i].name.empty() ? schemes_[i].color_scheme_id
+                                                     : schemes_[i].name);
+    SendMessageW(list, LB_ADDSTRING, 0,
+                 reinterpret_cast<LPARAM>(name.c_str()));
+    SendMessageW(list, LB_SETITEMDATA, static_cast<WPARAM>(i),
+                 static_cast<LPARAM>(i));
+  }
+  ShowWindow(list, schemes_.empty() ? SW_HIDE : SW_SHOW);
+  SendMessageW(list, LB_SETITEMHEIGHT, 0, S(34));
+  UpdateSchemeSelection();
+}
+
+void SettingsWindow::UpdateSchemeSelection() {
+  auto it = controls_.find(kSchemeList);
+  if (it == controls_.end())
+    return;
+  const auto& active = scheme_target_dark_ ? dark_scheme_ : light_scheme_;
+  int selected = -1;
+  for (size_t i = 0; i < schemes_.size(); ++i) {
+    if (schemes_[i].color_scheme_id == active) {
+      selected = static_cast<int>(i);
+      break;
+    }
+  }
+  SendMessageW(it->second, LB_SETCURSEL, static_cast<WPARAM>(selected), 0);
+  InvalidateRect(it->second, nullptr, FALSE);
+}
+
+void SettingsWindow::ReadDraft() {
+  if (!controls_.count(kThemeEndfield))
+    return;
+  appearance_.theme =
+      SendMessageW(controls_[kThemeEndfield], BM_GETCHECK, 0, 0) == BST_CHECKED
+          ? 1
+          : 0;
+  if (SendMessageW(controls_[kColorDark], BM_GETCHECK, 0, 0) == BST_CHECKED)
+    appearance_.color_mode = 2;
+  else if (SendMessageW(controls_[kColorLight], BM_GETCHECK, 0, 0) ==
+           BST_CHECKED)
+    appearance_.color_mode = 1;
+  else
+    appearance_.color_mode = 0;
+
+  if (SendMessageW(controls_[kLayoutInherit], BM_GETCHECK, 0, 0) ==
+      BST_CHECKED) {
+    appearance_.layout = -1;
+  } else {
+    int base = 0;
+    if (SendMessageW(controls_[kLayoutHorizontal], BM_GETCHECK, 0, 0) ==
+        BST_CHECKED)
+      base = 1;
+    else if (SendMessageW(controls_[kLayoutVerticalText], BM_GETCHECK, 0, 0) ==
+             BST_CHECKED)
+      base = 2;
+    const bool fullscreen =
+        SendMessageW(controls_[kFullscreen], BM_GETCHECK, 0, 0) == BST_CHECKED;
+    appearance_.layout = base + (fullscreen ? 3 : 0);
+  }
+
+  const bool inherit =
+      SendMessageW(controls_[kInheritFont], BM_GETCHECK, 0, 0) == BST_CHECKED;
+  if (inherit) {
+    appearance_.font_point = 0;
+  } else {
+    BOOL translated = FALSE;
+    UINT value =
+        GetDlgItemInt(dialog_, kFontPoint, &translated, FALSE);
+    if (!translated)
+      value = static_cast<UINT>(EffectiveFontPoint());
+    value = (std::max)(8u, (std::min)(72u, value));
+    appearance_.font_point = static_cast<int>(value);
+  }
+  appearance_.contours =
+      SendMessageW(controls_[kContours], BM_GETCHECK, 0, 0) == BST_CHECKED;
+  if (SendMessageW(controls_[kMotionOff], BM_GETCHECK, 0, 0) == BST_CHECKED)
+    appearance_.motion = 0;
+  else if (SendMessageW(controls_[kMotionLight], BM_GETCHECK, 0, 0) ==
+           BST_CHECKED)
+    appearance_.motion = 1;
+  else
+    appearance_.motion = 2;
+  appearance_.motion = weasel::NormalizeEndfieldMotion(appearance_.motion);
+}
+
+void SettingsWindow::ResetDraft() {
+  appearance_ = weasel::EndfieldAppearance{};
+  if (controls_.empty())
+    return;
+  SendMessageW(controls_[kThemeEndfield], BM_SETCHECK, BST_CHECKED, 0);
+  SendMessageW(controls_[kThemeClassic], BM_SETCHECK, BST_UNCHECKED, 0);
+  SendMessageW(controls_[kColorSystem], BM_SETCHECK, BST_UNCHECKED, 0);
+  SendMessageW(controls_[kColorLight], BM_SETCHECK, BST_CHECKED, 0);
+  SendMessageW(controls_[kColorDark], BM_SETCHECK, BST_UNCHECKED, 0);
+  SendMessageW(controls_[kLayoutInherit], BM_SETCHECK, BST_CHECKED, 0);
+  SendMessageW(controls_[kFullscreen], BM_SETCHECK, BST_UNCHECKED, 0);
+  SendMessageW(controls_[kInheritFont], BM_SETCHECK, BST_CHECKED, 0);
+  SetDlgItemInt(dialog_, kFontPoint,
+                static_cast<UINT>(EffectiveFontPoint()), FALSE);
+  SendMessageW(controls_[kContours], BM_SETCHECK, BST_CHECKED, 0);
+  SendMessageW(controls_[kMotionFull], BM_SETCHECK, BST_CHECKED, 0);
+  SendMessageW(controls_[kMotionOff], BM_SETCHECK, BST_UNCHECKED, 0);
+  SendMessageW(controls_[kMotionLight], BM_SETCHECK, BST_UNCHECKED, 0);
+  dirty_ = true;
+  UpdateControlState();
+  UpdatePreview();
+  InvalidateRect(dialog_, nullptr, FALSE);
+}
+
+int SettingsWindow::EffectiveFontPoint() const {
+  const bool dark = palette_.dark;
+  const int from_style = dark ? dark_style_.font_point : light_style_.font_point;
+  return (std::max)(8, (std::min)(72, from_style > 0 ? from_style : 14));
+}
+
+void SettingsWindow::UpdatePreview() {
+  if (!preview_)
+    return;
+  if (page_ != SettingsPage::Appearance) {
+    preview_->Hide();
+    return;
+  }
+  ReadDraft();
+  const bool system_dark = SystemDarkMode();
+  bool preview_dark = scheme_target_dark_;
+  if (forced_theme_ == 1)
+    preview_dark = false;
+  else if (forced_theme_ == 2)
+    preview_dark = true;
+  else if (appearance_.theme == 0)
+    preview_dark = system_dark;
+  else if (!scheme_target_dark_)
+    preview_dark = appearance_.color_mode == 2 ||
+                   (appearance_.color_mode == 0 && system_dark);
+
+  weasel::UIStyle style = preview_dark ? dark_style_ : light_style_;
+  if (style.font_face.empty() || style.font_point <= 0) {
+    // An undeployed profile can still preview the bundled configuration.
+    RimeConfig config{};
+    auto* rime = rime_get_api();
+    if (rime->config_open("weasel", &config)) {
+      LoadWeaselUIStyle(&config, style, true);
+      rime->config_close(&config);
+    }
+  }
+  if (appearance_.theme == 1) {
+    auto preview_appearance = appearance_;
+    preview_appearance.color_mode = preview_dark ? 2 : 1;
+    weasel::ApplyEndfieldAppearance(style, preview_appearance, system_dark);
+  }
+  const bool fullscreen =
+      style.layout_type == weasel::UIStyle::LAYOUT_VERTICAL_FULLSCREEN ||
+      style.layout_type == weasel::UIStyle::LAYOUT_HORIZONTAL_FULLSCREEN ||
+      style.layout_type == weasel::UIStyle::LAYOUT_VERTICAL_TEXT_FULLSCREEN;
+  switch (style.layout_type) {
+    case weasel::UIStyle::LAYOUT_VERTICAL_FULLSCREEN:
+      style.layout_type = weasel::UIStyle::LAYOUT_VERTICAL;
+      break;
+    case weasel::UIStyle::LAYOUT_HORIZONTAL_FULLSCREEN:
+      style.layout_type = weasel::UIStyle::LAYOUT_HORIZONTAL;
+      break;
+    case weasel::UIStyle::LAYOUT_VERTICAL_TEXT_FULLSCREEN:
+      style.layout_type = weasel::UIStyle::LAYOUT_VERTICAL_TEXT;
+      break;
+    default:
+      break;
+  }
+  style.client_caps |= weasel::INLINE_PREEDIT_CAPABLE;
+  preview_->style() = style;
+  preview_->Refresh();
+  PositionPreview();
+  preview_->Show();
+  preview_note_ = fullscreen
+                      ? L"全屏布局在预览中按普通候选排版显示，实际使用时铺满屏幕。"
+                      : L"";
+  InvalidateRect(dialog_, nullptr, FALSE);
+}
+
+void SettingsWindow::PositionPreview() {
+  if (!preview_ || !preview_->hwnd() || page_ != SettingsPage::Appearance)
+    return;
+  const HWND panel = preview_->hwnd();
+  POINT origin{preview_host_.left, preview_host_.top};
+  ClientToScreen(dialog_, &origin);
+  RECT panel_rect{};
+  GetWindowRect(panel, &panel_rect);
+  const int width = panel_rect.right - panel_rect.left;
+  const int height = panel_rect.bottom - panel_rect.top;
+  const int host_width = preview_host_.right - preview_host_.left;
+  const int host_height = preview_host_.bottom - preview_host_.top;
+  const int x = origin.x + (std::max)(0, (host_width - width) / 2);
+  const int y = origin.y + (std::max)(0, (host_height - height) / 2);
+  SetWindowPos(panel, HWND_TOP, x, y, 0, 0,
+               SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+  const int visible_width = (std::min)(width, int(origin.x) + host_width - x);
+  const int visible_height = (std::min)(height, int(origin.y) + host_height - y);
+  if (visible_width == width && visible_height == height) {
+    SetWindowRgn(panel, nullptr, TRUE);
+  } else if (HRGN clip = CreateRectRgn(0, 0, (std::max)(0, visible_width),
+                                      (std::max)(0, visible_height))) {
+    if (!SetWindowRgn(panel, clip, TRUE))
+      DeleteObject(clip);
+  }
+}
+
+void SettingsWindow::SaveAppearance() {
+  if (!BeginBusy(L"正在保存外观并重启输入服务…"))
+    return;
+  ReadDraft();
+  std::wstring error;
+  if (ApplyAppearance(callbacks_, appearance_, light_scheme_, dark_scheme_,
+                      &error)) {
+    dirty_ = false;
+    SetStatus(L"外观已保存并应用。关闭窗口不会撤销本次更改。");
+  } else {
+    SetStatus(error.empty() ? L"外观未保存。" : error, true);
+  }
+  EndBusy();
+  UpdateThemeAfterDraft();
+  UpdatePreview();
+  InvalidateRect(dialog_, nullptr, FALSE);
+}
+
+void SettingsWindow::UpdateThemeAfterDraft() {
+  const Palette before = palette_;
+  InitPalette();
+  if (before.dark != palette_.dark || before.high_contrast != palette_.high_contrast) {
+    RecreateBrushes();
+    ApplyWindowTheme();
+    ApplyListTheme();
+    InvalidateRect(dialog_, nullptr, FALSE);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Schemas
+
+void SettingsWindow::ReloadSchemas() {
+  std::wstring error;
+  std::vector<SchemaItem> loaded;
+  if (!LoadSchemas(&loaded, &error)) {
+    SetStatus(error.empty() ? L"无法读取方案列表。" : error, true);
+    return;
+  }
+  schemas_ = std::move(loaded);
+  schemas_loaded_ = true;
+  PopulateSchemas();
+  UpdateSchemaDetails();
+}
+
+void SettingsWindow::PopulateSchemas() {
+  auto it = controls_.find(kSchemaList);
+  if (it == controls_.end())
+    return;
+  HWND list = it->second;
+  SendMessageW(list, LB_RESETCONTENT, 0, 0);
+  for (size_t i = 0; i < schemas_.size(); ++i) {
+    const auto label = std::to_wstring(i + 1) + L" " + schemas_[i].name;
+    SendMessageW(list, LB_ADDSTRING, 0,
+                 reinterpret_cast<LPARAM>(label.c_str()));
+    SendMessageW(list, LB_SETITEMDATA, static_cast<WPARAM>(i),
+                 static_cast<LPARAM>(i));
+  }
+  SendMessageW(list, LB_SETITEMHEIGHT, 0, S(56));
+  if (!schemas_.empty()) {
+    SendMessageW(list, LB_SETCURSEL, 0, 0);
+    UpdateSchemaDetails();
+  }
+  ShowWindow(list, schemas_.empty() ? SW_HIDE : SW_SHOW);
+  InvalidateRect(dialog_, nullptr, FALSE);
+}
+
+void SettingsWindow::UpdateSchemaDetails() {
+  auto list_it = controls_.find(kSchemaList);
+  if (list_it == controls_.end())
+    return;
+  const int index =
+      static_cast<int>(SendMessageW(list_it->second, LB_GETCURSEL, 0, 0));
+  std::wstring details;
+  std::wstring hotkeys;
+  if (index >= 0 && index < static_cast<int>(schemas_.size())) {
+    const auto& schema = schemas_[index];
+    details = schema.description.empty() ? L"（此方案没有提供说明。）"
+                                          : schema.description;
+    details += L"\n\n";
+    details += L"方案 ID：" + u8tow(schema.id);
+    if (!schema.author.empty())
+      details += L"\n作者：" + schema.author;
+  } else {
+    details = L"选择一个方案查看说明。";
+  }
+  SetWindowTextW(controls_[kSchemaDesc], details.c_str());
+  if (controls_.count(kSchemaHotkeys))
+    SetWindowTextW(controls_[kSchemaHotkeys], hotkeys.c_str());
+  InvalidateRect(controls_[kSchemaDesc], nullptr, TRUE);
+}
+
+void SettingsWindow::ApplySchemaSelection() {
+  std::vector<std::string> selected;
+  for (const auto& schema : schemas_) {
+    if (schema.selected)
+      selected.push_back(schema.id);
+  }
+  if (selected.empty()) {
+    SetStatus(L"至少需要保留一个输入方案。", true);
+    return;
+  }
+  const auto prompt =
+      L"应用 " + std::to_wstring(selected.size()) +
+      L" 个输入方案并部署？输入服务会短暂进入维护模式。";
+  if (MessageBoxW(dialog_, prompt.c_str(), L"确认应用方案",
+                  MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES)
+    return;
+  if (!BeginBusy(L"正在保存方案并部署…"))
+    return;
+  std::wstring error;
+  if (ApplySchemas(callbacks_, selected, &error)) {
+    SetStatus(L"方案已应用并部署。");
+    ReloadSchemas();
+  } else {
+    SetStatus(error.empty() ? L"方案未应用。" : error, true);
+  }
+  EndBusy();
+}
+
+void SettingsWindow::ImportRecipes(bool folder) {
+  if (!BeginBusy(folder ? L"正在检查方案文件夹…" : L"正在检查方案文件…"))
+    return;
+  std::wstring status;
+  std::wstring error;
+  if (weasel::deployer::ImportRecipes(callbacks_, dialog_, folder, &status, &error)) {
+    if (!status.empty())
+      SetStatus(status);
+    ReloadSchemas();
+  } else {
+    SetStatus(error.empty() ? L"导入未完成。" : error, true);
+  }
+  EndBusy();
+}
+
+// ---------------------------------------------------------------------------
+// Dictionaries
+
+void SettingsWindow::ReloadDictionaries() {
+  std::wstring error;
+  std::vector<DictionaryItem> loaded;
+  std::wstring snapshot;
+  if (!LoadDictionaries(&loaded, &snapshot, &error)) {
+    SetStatus(error.empty() ? L"无法读取用户词典。" : error, true);
+    return;
+  }
+  dictionaries_ = std::move(loaded);
+  snapshot_dir_ = std::move(snapshot);
+  dictionaries_loaded_ = true;
+  PopulateDictionaries();
+  UpdateDictionaryDetails();
+}
+
+void SettingsWindow::PopulateDictionaries() {
+  auto it = controls_.find(kDictList);
+  if (it == controls_.end())
+    return;
+  HWND list = it->second;
+  SendMessageW(list, LB_RESETCONTENT, 0, 0);
+  for (size_t i = 0; i < dictionaries_.size(); ++i) {
+    SendMessageW(list, LB_ADDSTRING, 0,
+                 reinterpret_cast<LPARAM>(dictionaries_[i].name.c_str()));
+    SendMessageW(list, LB_SETITEMDATA, static_cast<WPARAM>(i),
+                 static_cast<LPARAM>(i));
+  }
+  SendMessageW(list, LB_SETITEMHEIGHT, 0, S(48));
+  if (!dictionaries_.empty())
+    SendMessageW(list, LB_SETCURSEL, 0, 0);
+  ShowWindow(list, dictionaries_.empty() ? SW_HIDE : SW_SHOW);
+  InvalidateRect(dialog_, nullptr, FALSE);
+}
+
+void SettingsWindow::UpdateDictionaryDetails() {
+  InvalidateRect(dialog_, nullptr, FALSE);
+}
+
+void SettingsWindow::BackupDictionary() {
+  const int index = static_cast<int>(
+      SendMessageW(controls_[kDictList], LB_GETCURSEL, 0, 0));
+  if (index < 0 || index >= static_cast<int>(dictionaries_.size())) {
+    SetStatus(L"请先选择一个用户词典。", true);
+    return;
+  }
+  if (!BeginBusy(L"正在备份词典快照…"))
+    return;
+  std::wstring snapshot;
+  std::wstring error;
+  const auto name = dictionaries_[index].name;
+  if (weasel::deployer::BackupDictionary(callbacks_, name, &snapshot, &error)) {
+    SetStatus(L"已备份 " + name + L" 的快照：\n" + snapshot);
+  } else {
+    SetStatus(error.empty() ? L"词典快照未生成。" : error, true);
+  }
+  EndBusy();
+}
+
+void SettingsWindow::RestoreDictionary() {
+  const int index = static_cast<int>(
+      SendMessageW(controls_[kDictList], LB_GETCURSEL, 0, 0));
+  if (index < 0 || index >= static_cast<int>(dictionaries_.size())) {
+    SetStatus(L"请先选择一个用户词典。", true);
+    return;
+  }
+  std::wstring error;
+  const auto path = PickOpenFile(
+      dialog_, L"选择用户词典快照",
+      L"*.userdb.txt;*.userdb.kct.snapshot", L"用户词典快照", &error);
+  if (path.empty()) {
+    if (!error.empty())
+      SetStatus(error, true);
+    return;
+  }
+  if (MessageBoxW(dialog_,
+                  (L"用所选快照恢复 " + dictionaries_[index].name +
+                   L"？当前词库内容会被替换。")
+                      .c_str(),
+                  L"确认恢复词典", MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) !=
+      IDYES)
+    return;
+  if (!BeginBusy(L"正在恢复词典快照…"))
+    return;
+  if (weasel::deployer::RestoreDictionary(callbacks_, path.wstring(), &error))
+    SetStatus(L"词典快照已恢复：" + path.wstring());
+  else
+    SetStatus(error.empty() ? L"词典快照未恢复。" : error, true);
+  EndBusy();
+}
+
+void SettingsWindow::ExportDictionary() {
+  const int index = static_cast<int>(
+      SendMessageW(controls_[kDictList], LB_GETCURSEL, 0, 0));
+  if (index < 0 || index >= static_cast<int>(dictionaries_.size())) {
+    SetStatus(L"请先选择一个用户词典。", true);
+    return;
+  }
+  const auto name = dictionaries_[index].name;
+  std::wstring error;
+  const auto initial = name + L"_export.txt";
+  const auto path =
+      PickSaveFile(dialog_, L"导出用户词典词条", L"*.txt", L"文本词条",
+                   initial.c_str(), &error);
+  if (path.empty()) {
+    if (!error.empty())
+      SetStatus(error, true);
+    return;
+  }
+  if (!BeginBusy(L"正在导出词条…"))
+    return;
+  int count = 0;
+  if (weasel::deployer::ExportDictionary(callbacks_, name, path, &count, &error))
+    SetStatus(L"已导出 " + std::to_wstring(count) + L" 条词条：" +
+              path.wstring());
+  else
+    SetStatus(error.empty() ? L"词条未导出。" : error, true);
+  EndBusy();
+}
+
+void SettingsWindow::ImportDictionary() {
+  const int index = static_cast<int>(
+      SendMessageW(controls_[kDictList], LB_GETCURSEL, 0, 0));
+  if (index < 0 || index >= static_cast<int>(dictionaries_.size())) {
+    SetStatus(L"请先选择一个用户词典。", true);
+    return;
+  }
+  const auto name = dictionaries_[index].name;
+  std::wstring error;
+  const auto path = PickOpenFile(dialog_, L"选择要导入的文本词条", L"*.txt",
+                                 L"文本词条", &error);
+  if (path.empty()) {
+    if (!error.empty())
+      SetStatus(error, true);
+    return;
+  }
+  if (MessageBoxW(dialog_,
+                  (L"把所选词条合并到 " + name +
+                   L"？相同词条会按现有词典规则合并。")
+                      .c_str(),
+                  L"确认导入词条", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) !=
+      IDYES)
+    return;
+  if (!BeginBusy(L"正在导入词条…"))
+    return;
+  int count = 0;
+  if (weasel::deployer::ImportDictionary(callbacks_, name, path, &count, &error))
+    SetStatus(L"已导入 " + std::to_wstring(count) + L" 条词条。");
+  else
+    SetStatus(error.empty() ? L"词条未导入。" : error, true);
+  EndBusy();
+}
+
+// ---------------------------------------------------------------------------
+// Backup and restore
+
+void SettingsWindow::ReloadBackupFiles() {
+  std::wstring error;
+  std::vector<BackupFileItem> loaded;
+  if (!ListBackupFiles(callbacks_, &loaded, &error)) {
+    SetStatus(error.empty() ? L"无法读取配置文件列表。" : error, true);
+    return;
+  }
+  backup_files_ = std::move(loaded);
+  backup_loaded_ = true;
+  restore_mode_ = false;
+  PopulateBackupList();
+}
+
+void SettingsWindow::PopulateBackupList() {
+  auto it = controls_.find(kBackupList);
+  if (it == controls_.end())
+    return;
+  HWND list = it->second;
+  SendMessageW(list, LB_RESETCONTENT, 0, 0);
+  if (restore_mode_) {
+    for (size_t i = 0; i < manifest_items_.size(); ++i) {
+      SendMessageW(list, LB_ADDSTRING, 0,
+                   reinterpret_cast<LPARAM>(manifest_items_[i].name.c_str()));
+      SendMessageW(list, LB_SETITEMDATA, static_cast<WPARAM>(i),
+                   static_cast<LPARAM>(i));
+    }
+    SendMessageW(list, LB_SETITEMHEIGHT, 0, S(32));
+    if (!manifest_items_.empty())
+      SendMessageW(list, LB_SETSEL, TRUE, static_cast<LPARAM>(-1));
+    SendMessageW(list, LB_SETCURSEL, 0, 0);
+  } else {
+    for (size_t i = 0; i < backup_files_.size(); ++i) {
+      SendMessageW(list, LB_ADDSTRING, 0,
+                   reinterpret_cast<LPARAM>(backup_files_[i].name.c_str()));
+      SendMessageW(list, LB_SETITEMDATA, static_cast<WPARAM>(i),
+                   static_cast<LPARAM>(i));
+    }
+    SendMessageW(list, LB_SETITEMHEIGHT, 0, S(32));
+    if (!backup_files_.empty())
+      SendMessageW(list, LB_SETSEL, TRUE, static_cast<LPARAM>(-1));
+    SendMessageW(list, LB_SETCURSEL, 0, 0);
+  }
+  ShowWindow(list, (restore_mode_ ? manifest_items_ : backup_files_).empty()
+                       ? SW_HIDE
+                       : SW_SHOW);
+  for (int id : {kBackupCreate, kBackupPick})
+    ShowWindow(controls_[id], restore_mode_ ? SW_HIDE : SW_SHOW);
+  ShowWindow(controls_[kBackupRestore], restore_mode_ ? SW_SHOW : SW_HIDE);
+  ShowWindow(controls_[kBackupCancel], restore_mode_ ? SW_SHOW : SW_HIDE);
+  InvalidateRect(dialog_, nullptr, FALSE);
+}
+
+std::vector<std::wstring> SettingsWindow::SelectedBackupNames() const {
+  std::vector<std::wstring> names;
+  auto it = controls_.find(kBackupList);
+  if (it == controls_.end())
+    return names;
+  const int count = static_cast<int>(
+      SendMessageW(it->second, LB_GETSELCOUNT, 0, 0));
+  if (count <= 0)
+    return names;
+  std::vector<int> selected(static_cast<size_t>(count));
+  SendMessageW(it->second, LB_GETSELITEMS,
+               static_cast<WPARAM>(count),
+               reinterpret_cast<LPARAM>(selected.data()));
+  const auto& source = restore_mode_ ? manifest_items_ : backup_files_;
+  for (int index : selected) {
+    if (index >= 0 && index < static_cast<int>(source.size()))
+      names.push_back(source[index].name);
+  }
+  return names;
+}
+
+void SettingsWindow::CreateBackupArchive() {
+  const auto names = SelectedBackupNames();
+  if (names.empty()) {
+    SetStatus(L"请至少选择一个配置文件。", true);
+    return;
+  }
+  std::wstring error;
+  const auto parent = PickFolder(dialog_, L"选择新备份目录的保存位置", &error);
+  if (parent.empty()) {
+    if (!error.empty())
+      SetStatus(error, true);
+    return;
+  }
+  if (!BeginBusy(L"正在建立配置备份…"))
+    return;
+  std::filesystem::path created;
+  if (CreateBackup(callbacks_, names, parent, &created, &error))
+    SetStatus(L"已备份 " + std::to_wstring(names.size()) + L" 个文件：\n" +
+              created.wstring());
+  else
+    SetStatus(error.empty() ? L"备份未建立。" : error, true);
+  EndBusy();
+}
+
+void SettingsWindow::ReadBackupManifest() {
+  std::wstring error;
+  const auto path = PickOpenFile(dialog_, L"选择配置备份清单", L"*.tsv",
+                                 L"Endfield-backup.tsv", &error);
+  if (path.empty()) {
+    if (!error.empty())
+      SetStatus(error, true);
+    return;
+  }
+  std::vector<BackupManifestItem> loaded;
+  if (!weasel::deployer::ReadBackupManifest(path, &loaded, &error)) {
+    SetStatus(error.empty() ? L"无法读取备份清单。" : error, true);
+    return;
+  }
+  manifest_path_ = path;
+  manifest_items_ = std::move(loaded);
+  restore_mode_ = true;
+  status_.clear();
+  status_error_ = false;
+  PopulateBackupList();
+  SetDefaultButton();
+  if (manifest_items_.empty())
+    SetStatus(L"备份清单为空。", true);
+}
+
+void SettingsWindow::RestoreBackupArchive() {
+  const auto names = SelectedBackupNames();
+  if (names.empty()) {
+    SetStatus(L"请至少选择一个要恢复的文件。", true);
+    return;
+  }
+  if (!BeginBusy(L"正在校验并恢复配置…"))
+    return;
+  std::wstring status;
+  std::wstring error;
+  if (RestoreBackup(callbacks_, dialog_, manifest_path_, names, &status, &error)) {
+    if (!status.empty())
+      SetStatus(status);
+    ExitRestoreMode();
+  } else {
+    SetStatus(error.empty() ? L"恢复未完成。" : error, true);
+  }
+  EndBusy();
+}
+
+void SettingsWindow::ExitRestoreMode() {
+  restore_mode_ = false;
+  manifest_items_.clear();
+  manifest_path_.clear();
+  ReloadBackupFiles();
+  SetDefaultButton();
+}
+
+void SettingsWindow::OpenClassicSettings() {
+  if (dirty_ &&
+      MessageBoxW(dialog_,
+                  L"有未保存的外观更改。打开经典设置前要放弃这些更改吗？",
+                  L"未保存的外观", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) !=
+          IDYES)
+    return;
+  if (callbacks_.open_classic_settings) {
+    if (!BeginBusy(L"正在打开经典设置…"))
+      return;
+    callbacks_.open_classic_settings();
+    EndBusy();
+    LoadAppearance();
+    LoadStyleSettings();
+    InitPalette();
+    RecreateBrushes();
+    ApplyWindowTheme();
+    ApplyListTheme();
+    SyncAppearanceControls();
+    UpdatePreview();
+    dirty_ = false;
+    InvalidateRect(dialog_, nullptr, FALSE);
+  }
+}
+
+void SettingsWindow::OpenDataFolder() {
+  if (!callbacks_.user_data_dir.empty())
+    ShellExecuteW(nullptr, L"open", callbacks_.user_data_dir.c_str(), nullptr,
+                  nullptr, SW_SHOWNORMAL);
+}
+
+void SettingsWindow::ShowFontLicense() {
+  MessageBoxW(dialog_, SairaLicenseText(), L"Saira · SIL Open Font License 1.1",
+              MB_OK | MB_ICONINFORMATION);
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+
+bool SettingsWindow::OnCommand(int id, int notification) {
+  if (busy_)
+    return TRUE;
+  if (id >= kNavFirst && id <= kNavLast &&
+      notification == BN_CLICKED) {
+    SwitchPage(static_cast<SettingsPage>(id - kNavFirst));
+    return TRUE;
+  }
+  if (id == IDCANCEL && notification == BN_CLICKED) {
+    RequestClose();
+    return TRUE;
+  }
+  if (id >= kThemeEndfield && id <= kThemeClassic &&
+      notification == BN_CLICKED) {
+    const int theme = id == kThemeEndfield ? 1 : 0;
+    SendMessageW(controls_[kThemeEndfield], BM_SETCHECK,
+                 theme == 1 ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(controls_[kThemeClassic], BM_SETCHECK,
+                 theme == 0 ? BST_CHECKED : BST_UNCHECKED, 0);
+    appearance_.theme = theme;
+    dirty_ = true;
+    UpdateControlState();
+    UpdateThemeAfterDraft();
+    UpdatePreview();
+    InvalidateRect(dialog_, nullptr, FALSE);
+    return TRUE;
+  }
+  if (id >= kColorSystem && id <= kColorDark && notification == BN_CLICKED) {
+    for (int control : {kColorSystem, kColorLight, kColorDark})
+      SendMessageW(controls_[control], BM_SETCHECK,
+                   control == id ? BST_CHECKED : BST_UNCHECKED, 0);
+    appearance_.color_mode = id == kColorSystem ? 0 : (id == kColorLight ? 1 : 2);
+    dirty_ = true;
+    UpdateThemeAfterDraft();
+    UpdatePreview();
+    InvalidateRect(dialog_, nullptr, FALSE);
+    return TRUE;
+  }
+  if ((id == kSchemeTargetLight || id == kSchemeTargetDark) &&
+      notification == BN_CLICKED) {
+    scheme_target_dark_ = id == kSchemeTargetDark;
+    SendMessageW(controls_[kSchemeTargetLight], BM_SETCHECK,
+                 scheme_target_dark_ ? BST_UNCHECKED : BST_CHECKED, 0);
+    SendMessageW(controls_[kSchemeTargetDark], BM_SETCHECK,
+                 scheme_target_dark_ ? BST_CHECKED : BST_UNCHECKED, 0);
+    UpdateSchemeSelection();
+    UpdatePreview();
+    return TRUE;
+  }
+  if (id == kSchemeList && notification == LBN_SELCHANGE) {
+    const int index = static_cast<int>(
+        SendMessageW(controls_[kSchemeList], LB_GETCURSEL, 0, 0));
+    if (index >= 0 && index < static_cast<int>(schemes_.size())) {
+      if (scheme_target_dark_)
+        dark_scheme_ = schemes_[index].color_scheme_id;
+      else
+        light_scheme_ = schemes_[index].color_scheme_id;
+      dirty_ = true;
+      ReloadBaseStyles();
+      UpdatePreview();
+      InvalidateRect(controls_[kSchemeList], nullptr, FALSE);
+    }
+    return TRUE;
+  }
+  if ((id >= kLayoutInherit && id <= kLayoutVerticalText) &&
+      notification == BN_CLICKED) {
+    for (int control : {kLayoutInherit, kLayoutVertical, kLayoutHorizontal,
+                        kLayoutVerticalText})
+      SendMessageW(controls_[control], BM_SETCHECK,
+                   control == id ? BST_CHECKED : BST_UNCHECKED, 0);
+    dirty_ = true;
+    UpdateControlState();
+    UpdatePreview();
+    return TRUE;
+  }
+  if (id == kFullscreen && notification == BN_CLICKED) {
+    const bool checked =
+        SendMessageW(controls_[kFullscreen], BM_GETCHECK, 0, 0) != BST_CHECKED;
+    SendMessageW(controls_[kFullscreen], BM_SETCHECK,
+                 checked ? BST_CHECKED : BST_UNCHECKED, 0);
+    dirty_ = true;
+    UpdatePreview();
+    return TRUE;
+  }
+  if (id == kInheritFont && notification == BN_CLICKED) {
+    const bool checked =
+        SendMessageW(controls_[kInheritFont], BM_GETCHECK, 0, 0) != BST_CHECKED;
+    SendMessageW(controls_[kInheritFont], BM_SETCHECK,
+                 checked ? BST_CHECKED : BST_UNCHECKED, 0);
+    if (checked)
+      SetDlgItemInt(dialog_, kFontPoint,
+                    static_cast<UINT>(EffectiveFontPoint()), FALSE);
+    dirty_ = true;
+    UpdateControlState();
+    UpdatePreview();
+    return TRUE;
+  }
+  if (id == kFontPoint && notification == EN_KILLFOCUS) {
+    BOOL translated = FALSE;
+    UINT value = GetDlgItemInt(dialog_, kFontPoint, &translated, FALSE);
+    if (!translated)
+      value = static_cast<UINT>(EffectiveFontPoint());
+    value = (std::max)(8u, (std::min)(72u, value));
+    SetDlgItemInt(dialog_, kFontPoint, value, FALSE);
+    dirty_ = true;
+    UpdatePreview();
+    return TRUE;
+  }
+  if (id == kLargeFont && notification == BN_CLICKED) {
+    SendMessageW(controls_[kInheritFont], BM_SETCHECK, BST_UNCHECKED, 0);
+    SetDlgItemInt(dialog_, kFontPoint, 24, FALSE);
+    dirty_ = true;
+    UpdateControlState();
+    UpdatePreview();
+    return TRUE;
+  }
+  if (id == kContours && notification == BN_CLICKED) {
+    const bool checked =
+        SendMessageW(controls_[kContours], BM_GETCHECK, 0, 0) != BST_CHECKED;
+    SendMessageW(controls_[kContours], BM_SETCHECK,
+                 checked ? BST_CHECKED : BST_UNCHECKED, 0);
+    dirty_ = true;
+    UpdatePreview();
+    return TRUE;
+  }
+  if (id >= kMotionOff && id <= kMotionFull && notification == BN_CLICKED) {
+    for (int control : {kMotionOff, kMotionLight, kMotionFull})
+      SendMessageW(controls_[control], BM_SETCHECK,
+                   control == id ? BST_CHECKED : BST_UNCHECKED, 0);
+    dirty_ = true;
+    UpdatePreview();
+    return TRUE;
+  }
+  if (id == kSaveAppearance && notification == BN_CLICKED) {
+    SaveAppearance();
+    return TRUE;
+  }
+  if (id == kReplayPreview && notification == BN_CLICKED) {
+    if (preview_) {
+      preview_->Hide();
+      UpdatePreview();
+    }
+    return TRUE;
+  }
+  if (id == kResetAppearance && notification == BN_CLICKED) {
+    ResetDraft();
+    return TRUE;
+  }
+
+  if (id == kSchemaList && notification == LBN_SELCHANGE) {
+    UpdateSchemaDetails();
+    return TRUE;
+  }
+  if (id == kSchemaToggle && notification == BN_CLICKED) {
+    const int index = static_cast<int>(
+        SendMessageW(controls_[kSchemaList], LB_GETCURSEL, 0, 0));
+    if (index < 0 || index >= static_cast<int>(schemas_.size()))
+      return TRUE;
+    if (schemas_[index].selected) {
+      const int enabled = static_cast<int>(std::count_if(
+          schemas_.begin(), schemas_.end(),
+          [](const SchemaItem& schema) { return schema.selected; }));
+      if (enabled <= 1) {
+        SetStatus(L"至少需要保留一个输入方案。", true);
+        return TRUE;
+      }
+    }
+    schemas_[index].selected = !schemas_[index].selected;
+    InvalidateRect(controls_[kSchemaList], nullptr, FALSE);
+    InvalidateRect(dialog_, nullptr, FALSE);
+    return TRUE;
+  }
+  if (id == kSchemaApply && notification == BN_CLICKED) {
+    ApplySchemaSelection();
+    return TRUE;
+  }
+  if (id == kImportFolder && notification == BN_CLICKED) {
+    ImportRecipes(true);
+    return TRUE;
+  }
+  if (id == kImportFile && notification == BN_CLICKED) {
+    ImportRecipes(false);
+    return TRUE;
+  }
+  if (id == kSchemaRefresh && notification == BN_CLICKED) {
+    ReloadSchemas();
+    SetStatus(L"方案列表已刷新。");
+    return TRUE;
+  }
+
+  if (id == kDictList && notification == LBN_SELCHANGE) {
+    UpdateDictionaryDetails();
+    return TRUE;
+  }
+  if (id == kDictBackup && notification == BN_CLICKED) {
+    BackupDictionary();
+    return TRUE;
+  }
+  if (id == kDictRestore && notification == BN_CLICKED) {
+    RestoreDictionary();
+    return TRUE;
+  }
+  if (id == kDictExport && notification == BN_CLICKED) {
+    ExportDictionary();
+    return TRUE;
+  }
+  if (id == kDictImport && notification == BN_CLICKED) {
+    ImportDictionary();
+    return TRUE;
+  }
+  if (id == kDictRefresh && notification == BN_CLICKED) {
+    ReloadDictionaries();
+    SetStatus(L"用户词典列表已刷新。");
+    return TRUE;
+  }
+
+  if (id == kBackupList && notification == LBN_SELCHANGE) {
+    InvalidateRect(dialog_, nullptr, FALSE);
+    return TRUE;
+  }
+  if (id == kBackupAll && notification == BN_CLICKED) {
+    SendMessageW(controls_[kBackupList], LB_SETSEL, TRUE,
+                 static_cast<LPARAM>(-1));
+    InvalidateRect(dialog_, nullptr, FALSE);
+    return TRUE;
+  }
+  if (id == kBackupNone && notification == BN_CLICKED) {
+    SendMessageW(controls_[kBackupList], LB_SETSEL, FALSE,
+                 static_cast<LPARAM>(-1));
+    InvalidateRect(dialog_, nullptr, FALSE);
+    return TRUE;
+  }
+  if (id == kBackupRefresh && notification == BN_CLICKED) {
+    ReloadBackupFiles();
+    SetStatus(L"配置文件列表已刷新。");
+    return TRUE;
+  }
+  if (id == kBackupCreate && notification == BN_CLICKED) {
+    CreateBackupArchive();
+    return TRUE;
+  }
+  if (id == kBackupPick && notification == BN_CLICKED) {
+    ReadBackupManifest();
+    return TRUE;
+  }
+  if (id == kBackupRestore && notification == BN_CLICKED) {
+    RestoreBackupArchive();
+    return TRUE;
+  }
+  if (id == kBackupCancel && notification == BN_CLICKED) {
+    ExitRestoreMode();
+    SetStatus(L"已返回配置文件列表。");
+    return TRUE;
+  }
+
+  if (id == kClassicSettings && notification == BN_CLICKED) {
+    OpenClassicSettings();
+    return TRUE;
+  }
+  if (id == kOpenDataFolder && notification == BN_CLICKED) {
+    OpenDataFolder();
+    return TRUE;
+  }
+  if (id == kFontLicense && notification == BN_CLICKED) {
+    ShowFontLicense();
+    return TRUE;
+  }
+  return FALSE;
+}
+
+// ---------------------------------------------------------------------------
+// Painting
+
+void SettingsWindow::OnPaint() {
+  PAINTSTRUCT paint{};
+  HDC target = BeginPaint(dialog_, &paint);
+  RECT rect{};
+  GetClientRect(dialog_, &rect);
+  HDC dc = CreateCompatibleDC(target);
+  HBITMAP bitmap = CreateCompatibleBitmap(target, rect.right, rect.bottom);
+  HGDIOBJ old_bitmap = SelectObject(dc, bitmap);
+  FillRect(dc, &rect, brush_paper_);
+  DrawNav(dc, nav_);
+  DrawHeader(dc, content_);
+  switch (page_) {
+    case SettingsPage::Appearance:
+      DrawAppearance(dc, content_);
+      break;
+    case SettingsPage::Schemas:
+      DrawSchemas(dc, content_);
+      break;
+    case SettingsPage::Dictionary:
+      DrawDictionary(dc, content_);
+      break;
+    case SettingsPage::Backup:
+      DrawBackup(dc, content_);
+      break;
+    case SettingsPage::Advanced:
+      DrawAdvanced(dc, content_);
+      break;
+  }
+  DrawFooter(dc, content_);
+  BitBlt(target, 0, 0, rect.right, rect.bottom, dc, 0, 0, SRCCOPY);
+  SelectObject(dc, old_bitmap);
+  DeleteObject(bitmap);
+  DeleteDC(dc);
+  EndPaint(dialog_, &paint);
+}
+
+void SettingsWindow::DrawTextIn(HDC dc, HFONT font, const std::wstring& text,
+                                RECT rect, COLORREF color, UINT flags,
+                                int extra) {
+  if (text.empty())
+    return;
+  HGDIOBJ old = SelectObject(dc, font ? FontFor(font) : nullptr);
+  SetBkMode(dc, TRANSPARENT);
+  SetTextColor(dc, color);
+  SetTextCharacterExtra(dc, extra);
+  DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &rect, flags);
+  SetTextCharacterExtra(dc, 0);
+  if (old)
+    SelectObject(dc, old);
+}
+
+void SettingsWindow::DrawRule(HDC dc, int x1, int y, int x2, COLORREF color) {
+  HPEN pen = CreatePen(PS_SOLID, 1, color);
+  HGDIOBJ old = SelectObject(dc, pen);
+  MoveToEx(dc, x1, y, nullptr);
+  LineTo(dc, x2, y);
+  SelectObject(dc, old);
+  DeleteObject(pen);
+}
+
+void SettingsWindow::FillCut(HDC dc, const RECT& rect, COLORREF fill, int cut,
+                             COLORREF border) {
+  POINT points[5] = {
+      {rect.left, rect.top},
+      {rect.right, rect.top},
+      {rect.right, rect.bottom - cut},
+      {rect.right - cut, rect.bottom},
+      {rect.left, rect.bottom},
+  };
+  const int width = (std::max)(1, int(rect.right - rect.left));
+  const int height = (std::max)(1, int(rect.bottom - rect.top));
+  cut = (std::min)(cut, (std::min)(width, height) / 2);
+  points[2].y = rect.bottom - cut;
+  points[3].x = rect.right - cut;
+  HBRUSH brush = CreateSolidBrush(fill);
+  HPEN pen = border == CLR_NONE ? nullptr : CreatePen(PS_SOLID, 1, border);
+  HGDIOBJ old_brush = SelectObject(dc, brush);
+  HGDIOBJ old_pen = SelectObject(dc, pen ? pen : GetStockObject(NULL_PEN));
+  Polygon(dc, points, 5);
+  SelectObject(dc, old_brush);
+  SelectObject(dc, old_pen);
+  DeleteObject(brush);
+  if (pen)
+    DeleteObject(pen);
+}
+
+void SettingsWindow::DrawFocus(HDC dc, const RECT& rect) {
+  if (palette_.high_contrast) {
+    RECT focus = rect;
+    InflateRect(&focus, -S(3), -S(3));
+    DrawFocusRect(dc, &focus);
+    return;
+  }
+  RECT focus = {rect.left + S(3), rect.top + S(3),
+                rect.right - S(3), rect.bottom - S(3)};
+  HPEN pen = CreatePen(PS_DOT, 1, palette_.ink);
+  HGDIOBJ old = SelectObject(dc, pen);
+  HGDIOBJ old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+  Rectangle(dc, focus.left, focus.top, focus.right, focus.bottom);
+  SelectObject(dc, old_brush);
+  SelectObject(dc, old);
+  DeleteObject(pen);
+}
+
+void SettingsWindow::DrawCheck(HDC dc, const RECT& rect, bool checked) {
+  const int size = (std::min)(rect.bottom - rect.top, rect.right - rect.left);
+  RECT box = {rect.left + (rect.right - rect.left - size) / 2,
+              rect.top + (rect.bottom - rect.top - size) / 2,
+              rect.left + (rect.right - rect.left + size) / 2,
+              rect.top + (rect.bottom - rect.top + size) / 2};
+  const COLORREF fill = checked
+                            ? (palette_.high_contrast
+                                   ? GetSysColor(COLOR_HIGHLIGHT)
+                                   : palette_.signal)
+                            : palette_.panel;
+  HBRUSH brush = CreateSolidBrush(fill);
+  FillRect(dc, &box, brush);
+  DeleteObject(brush);
+  HPEN border = CreatePen(PS_SOLID, 1, palette_.ink2);
+  HGDIOBJ old = SelectObject(dc, border);
+  HGDIOBJ old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+  Rectangle(dc, box.left, box.top, box.right, box.bottom);
+  SelectObject(dc, old_brush);
+  SelectObject(dc, old);
+  DeleteObject(border);
+  if (checked) {
+    const int inset = (std::max)(2, size / 4);
+    HPEN pen = CreatePen(PS_SOLID, (std::max)(1, S(1)),
+                         palette_.high_contrast
+                             ? GetSysColor(COLOR_HIGHLIGHTTEXT)
+                             : palette_.onSignal);
+    old = SelectObject(dc, pen);
+    MoveToEx(dc, box.left + inset, box.top + size / 2, nullptr);
+    LineTo(dc, box.left + size / 2 - 1, box.bottom - inset);
+    LineTo(dc, box.right - inset, box.top + inset);
+    SelectObject(dc, old);
+    DeleteObject(pen);
+  }
+}
+
+void SettingsWindow::DrawHatch(HDC dc, const RECT& rect) {
+  const COLORREF color = Blend(palette_.paper, palette_.ink, 0.16);
+  HPEN pen = CreatePen(PS_SOLID, 1, color);
+  HGDIOBJ old = SelectObject(dc, pen);
+  const int step = (std::max)(3, S(7));
+  const int height = rect.bottom - rect.top;
+  for (int x = rect.left - height; x < rect.right; x += step) {
+    MoveToEx(dc, x, rect.bottom, nullptr);
+    LineTo(dc, x + height, rect.top);
+  }
+  SelectObject(dc, old);
+  DeleteObject(pen);
+}
+
+void SettingsWindow::DrawContours(HDC dc, const RECT& rect, COLORREF color,
+                                  int corner, int count) {
+  if (palette_.high_contrast)
+    return;
+  const int saved = SaveDC(dc);
+  IntersectClipRect(dc, rect.left, rect.top, rect.right, rect.bottom);
+  const int extent = S(count > 2 ? 130 : 92);
+  const bool right = corner == 1 || corner == 3;
+  const bool top = corner == 1 || corner == 2;
+  const int x = right ? rect.right - extent : rect.left;
+  const int y = top ? rect.top : rect.bottom - extent;
+  const COLORREF background = rect.left < nav_.right ? palette_.nav : palette_.paper;
+  HPEN pen = CreatePen(PS_SOLID, 1, Blend(background, color, 0.09));
+  HGDIOBJ old = SelectObject(dc, pen);
+  const auto draw = [&](const auto& source) {
+    std::vector<POINT> points;
+    for (const auto& point : source) {
+      if (point.start && !points.empty()) {
+        Polyline(dc, points.data(), static_cast<int>(points.size()));
+        points.clear();
+      }
+      const float px = right ? 100.0f - point.x : point.x;
+      const float py = top ? point.y : 100.0f - point.y;
+      points.push_back({x + LONG(px * extent / 100.0f),
+                        y + LONG(py * extent / 100.0f)});
+    }
+    if (!points.empty())
+      Polyline(dc, points.data(), static_cast<int>(points.size()));
+  };
+  if (top)
+    draw(weasel::kContour0);
+  else
+    draw(weasel::kContour1);
+  SelectObject(dc, old);
+  DeleteObject(pen);
+  RestoreDC(dc, saved);
+}
+
+void SettingsWindow::DrawNav(HDC dc, const RECT& rect) {
+  FillRect(dc, &rect, brush_nav_);
+  DrawContours(dc, rect, palette_.navText, 0, 4);
+  DrawContours(dc, {rect.left, rect.top, rect.right, rect.top + S(180)},
+               palette_.navText, 2, 2);
+
+  const int pad = S(20);
+  DrawTextIn(dc, font_num_big_, L"ENDFIELD", {pad, S(24),
+              rect.right - pad, S(58)}, palette_.navText,
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX, S(2));
+  DrawTextIn(dc, font_small_, L"输入法设置", {pad, S(58),
+              rect.right - pad, S(78)}, palette_.navMuted);
+  DrawTextIn(dc, font_tiny_, L"SETTINGS // " + u8tow(WEASEL_VERSION),
+             {pad, S(84), rect.right - pad, S(100)},
+             palette_.navMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE |
+                                    DT_NOPREFIX, S(1));
+  HBRUSH accent = CreateSolidBrush(palette_.signal);
+  FillRect(dc, &RECT{pad, S(110), pad + S(32), S(113)}, accent);
+  DeleteObject(accent);
+
+  int y = S(150);
+  const int height = S(64);
+  for (int i = 0; i < 5; ++i) {
+    auto it = controls_.find(kNavFirst + i);
+    if (it == controls_.end())
+      continue;
+    RECT item = {S(12), y, rect.right - S(12), y + height};
+    const bool current = static_cast<int>(page_) == i;
+    if (current) {
+      FillCut(dc, item, palette_.high_contrast
+                            ? GetSysColor(COLOR_HIGHLIGHT)
+                            : palette_.signal,
+              S(7));
+    } else {
+      DrawRule(dc, item.left, item.bottom + S(2), item.right,
+               Blend(palette_.nav, palette_.navMuted, 0.25));
+    }
+    const COLORREF ink = current
+                             ? (palette_.high_contrast
+                                    ? GetSysColor(COLOR_HIGHLIGHTTEXT)
+                                    : palette_.onSignal)
+                             : palette_.navText;
+    const COLORREF muted = current ? ink : palette_.navMuted;
+    DrawTextIn(dc, font_num_, kNavs[i].number,
+               {item.left + S(16), item.top + S(12),
+                item.left + S(42), item.top + S(52)},
+               muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+               S(1));
+    DrawTextIn(dc, font_nav_en_, kNavs[i].english,
+               {item.left + S(46), item.top + S(10),
+                item.right - S(10), item.top + S(28)},
+               muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+               S(1));
+    DrawTextIn(dc, font_nav_cn_, kNavs[i].chinese,
+               {item.left + S(46), item.top + S(28),
+                item.right - S(18), item.top + S(54)},
+               ink);
+    if (GetFocus() == it->second)
+      DrawFocus(dc, item);
+    y += height + S(8);
+  }
+
+  const int bottom = rect.bottom - S(22);
+  DrawTextIn(dc, font_tiny_, L"END FIELD // IME",
+             {pad, bottom - S(18), rect.right - pad, bottom},
+             palette_.navMuted, DT_LEFT | DT_VCENTER | DT_SINGLELINE |
+                                    DT_NOPREFIX, S(1));
+
+  if (!palette_.high_contrast) {
+    HBRUSH accent = CreateSolidBrush(palette_.signal);
+    FillRect(dc, &RECT{rect.right - S(20), bottom - S(10),
+                       rect.right - S(8), bottom + S(2)},
+             accent);
+    DeleteObject(accent);
+  }
+}
+
+void SettingsWindow::DrawHeader(HDC dc, const RECT& content) {
+  const int left = header_.left;
+  const int right = header_.right;
+  // Three-colour strip is only the opening rule of the screen.
+  const int strip = (std::max)(1, S(3));
+  const int third = (content.right - content.left) / 3;
+  HBRUSH magenta = CreateSolidBrush(RGB(0xff, 0x00, 0xf0));
+  HBRUSH yellow = CreateSolidBrush(palette_.signal);
+  HBRUSH mint = CreateSolidBrush(RGB(0x00, 0xff, 0xa2));
+  FillRect(dc, &RECT{content.left, 0, content.left + third, strip}, magenta);
+  FillRect(dc, &RECT{content.left + third, 0, content.left + third * 2, strip},
+           yellow);
+  FillRect(dc, &RECT{content.left + third * 2, 0, content.right, strip}, mint);
+  DeleteObject(magenta);
+  DeleteObject(yellow);
+  DeleteObject(mint);
+
+  const auto& english = kPageEnglish[static_cast<int>(page_)];
+  const auto& chinese = kPageChinese[static_cast<int>(page_)];
+  DrawTextIn(dc, font_eyebrow_, std::wstring(L"// ") + english,
+             {left, S(18), right, S(38)}, palette_.ink2,
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX, S(2));
+  DrawTextIn(dc, font_title_, chinese,
+             {left, S(34), right, S(76)}, palette_.ink,
+             DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+  wchar_t number[16] = {};
+  swprintf_s(number, L"%02d / 05", static_cast<int>(page_) + 1);
+  DrawTextIn(dc, font_num_, number,
+             {right - S(160), S(26), right, S(48)},
+             palette_.ink2, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+  DrawTextIn(dc, font_tiny_, page_ == SettingsPage::Appearance
+                                 ? L"实时预览"
+                                 : (page_ == SettingsPage::Schemas
+                                        ? L"选择与导入"
+                                        : (page_ == SettingsPage::Dictionary
+                                               ? L"词库工具"
+                                               : (page_ == SettingsPage::Backup
+                                                      ? L"配置快照"
+                                                      : L"兼容与信息"))),
+             {right - S(190), S(48), right, S(68)},
+             palette_.ink2, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+  DrawRule(dc, left, S(80), right, palette_.rule);
+}
+
+void SettingsWindow::DrawSection(HDC dc, int x, int y, const wchar_t* english,
+                                 const wchar_t* chinese) {
+  DrawTextIn(dc, font_eyebrow_, std::wstring(L"// ") + english,
+             {x, y, x + S(420), y + S(18)}, palette_.ink2,
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX, S(2));
+  DrawTextIn(dc, font_ui_bold_, chinese,
+             {x, y + S(14), x + S(420), y + S(38)},
+             palette_.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+}
+
+void SettingsWindow::DrawAppearance(HDC dc, const RECT& content) {
+  const int left = content.left + S(36);
+  const int left_w = S(440);
+  DrawSection(dc, left, S(94), L"THEME", L"主题与颜色");
+  DrawTextIn(dc, font_small_, L"深浅模式",
+             {left, S(178), left + left_w, S(194)},
+             palette_.ink2);
+  DrawSection(dc, left, S(244), L"TYPE", L"排版与候选");
+
+  DrawTextIn(dc, font_small_, L"候选字号（8–72 pt）",
+             {left, S(350), left + S(156), S(368)},
+             palette_.ink2);
+  DrawSection(dc, left, S(442), L"MOTION", L"候选动效");
+  DrawTextIn(dc, font_tiny_,
+             weasel::SystemAllowsEndfieldMotion()
+                 ? L"轻量保留短反馈，完整播放候选入场；遵循系统动画设置。"
+                 : L"系统已关闭动画；保存值不变，运行时不会播放。",
+             {left, S(524), left + left_w, S(548)},
+             palette_.ink2, DT_LEFT | DT_TOP | DT_WORDBREAK);
+
+  const int right_x = left + left_w + S(28);
+  const int right = content.right - S(36);
+  DrawSection(dc, right_x, S(94), L"CANDIDATE", L"候选预览");
+  FillRect(dc, &preview_frame_, brush_panel_);
+  HPEN pen = CreatePen(PS_SOLID, 1, palette_.rule);
+  HGDIOBJ old = SelectObject(dc, pen);
+  HGDIOBJ old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+  Rectangle(dc, preview_frame_.left, preview_frame_.top, preview_frame_.right,
+            preview_frame_.bottom);
+  SelectObject(dc, old_brush);
+  SelectObject(dc, old);
+  DeleteObject(pen);
+  DrawHatch(dc, {preview_frame_.left, preview_frame_.bottom - S(18),
+                 preview_frame_.right, preview_frame_.bottom});
+  if (!preview_) {
+    DrawTextIn(dc, font_small_, L"候选预览不可用；仍可保存设置。",
+               {preview_frame_.left + S(14), preview_frame_.top + S(14),
+                preview_frame_.right - S(14), preview_frame_.bottom - S(14)},
+               palette_.ink2, DT_LEFT | DT_TOP | DT_WORDBREAK);
+  }
+  const auto layout = appearance_.layout < 0
+                          ? L"继承方案"
+                          : (appearance_.layout % 3 == 0
+                                 ? L"纵向"
+                                 : (appearance_.layout % 3 == 1 ? L"横向"
+                                                                : L"竖排"));
+  const bool fullscreen = appearance_.layout >= 3;
+  const auto scheme = FindScheme(scheme_target_dark_ ? dark_scheme_ : light_scheme_);
+  std::wstring field = L"布局 " + std::wstring(layout) + L" │ 字号 " +
+                       std::to_wstring(appearance_.font_point == 0
+                                           ? EffectiveFontPoint()
+                                           : appearance_.font_point) +
+                       L" pt │ 配色 " +
+                       (scheme ? u8tow(scheme->name)
+                               : (light_scheme_.empty() ? L"默认"
+                                                        : u8tow(light_scheme_)));
+  if (fullscreen)
+    field += L" │ 全屏";
+  DrawTextIn(dc, font_small_, field,
+             {right_x, S(350), right, S(372)}, palette_.ink2,
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+  DrawSection(dc, right_x, S(376), L"SCHEME", L"配色方案");
+  if (!style_settings_) {
+    DrawTextIn(dc, font_small_, L"当前 Rime 配置不可读，配色方案不可用。",
+               {right_x, S(430), right, S(470)}, palette_.ink2,
+               DT_LEFT | DT_TOP | DT_WORDBREAK);
+  } else if (schemes_.empty()) {
+    DrawTextIn(dc, font_small_, L"没有可用的预设配色方案。",
+               {right_x, S(430), right, S(470)}, palette_.ink2,
+               DT_LEFT | DT_TOP | DT_WORDBREAK);
+  } else {
+    DrawEmptyList(dc, {right_x, S(430), right, S(590)});
+  }
+  if (!preview_note_.empty())
+    DrawTextIn(dc, font_tiny_, preview_note_,
+               {right_x, S(346), right, S(372)}, palette_.ink2,
+               DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
+  DrawTextIn(dc, font_tiny_,
+             L"配色的深浅分别保存；选择深色配色时上方预览切换为深色。",
+             {right_x, S(594), right, S(622)}, palette_.ink2,
+             DT_LEFT | DT_TOP | DT_WORDBREAK);
+  (void)content;
+}
+
+void SettingsWindow::DrawSchemas(HDC dc, const RECT& content) {
+  const int left = content.left + S(36);
+  const int list_w = S(500);
+  DrawSection(dc, left, S(94), L"SCHEMAS", L"输入方案");
+  auto count = std::count_if(schemas_.begin(), schemas_.end(),
+                             [](const SchemaItem& schema) {
+                               return schema.selected;
+                             });
+  DrawTextIn(dc, font_num_,
+             L"已启用 " + std::to_wstring(count) + L" / 共 " +
+                 std::to_wstring(schemas_.size()),
+             {left, S(66), left + list_w, S(86)}, palette_.ink2,
+             DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+  DrawEmptyList(dc, list_frame_);
+  const int detail_x = list_frame_.right + S(28);
+  DrawSection(dc, detail_x, S(94), L"DETAIL", L"方案详情");
+  const int index = controls_.count(kSchemaList)
+                        ? static_cast<int>(SendMessageW(
+                              controls_[kSchemaList], LB_GETCURSEL, 0, 0))
+                        : -1;
+  if (index >= 0 && index < static_cast<int>(schemas_.size())) {
+    const auto& schema = schemas_[index];
+    DrawTextIn(dc, font_ui_bold_, schema.name,
+               {detail_x, S(122), content.right - S(36),
+                S(146)},
+               palette_.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE |
+                                 DT_END_ELLIPSIS);
+    DrawTextIn(dc, font_num_, u8tow(schema.id),
+               {detail_x, S(148), content.right - S(36),
+                S(168)},
+               palette_.ink2);
+    if (!schema.author.empty())
+      DrawTextIn(dc, font_tiny_, L"作者 " + schema.author,
+                 {detail_x, S(170), content.right - S(36),
+                  S(186)},
+                 palette_.ink2);
+    DrawTextIn(dc, font_tiny_, L"// DESCRIPTION",
+               {detail_x, S(190), content.right - S(36),
+                S(208)},
+               palette_.ink2, DT_LEFT | DT_VCENTER | DT_SINGLELINE |
+                                  DT_NOPREFIX, S(1));
+    DrawTextIn(dc, font_tiny_, L"快捷键（方案切换热键，沿用经典设置）",
+               {detail_x, S(415), content.right - S(36),
+                S(438)},
+               palette_.ink2);
+    DrawTextIn(dc, font_tiny_, L"应用后写入 Rime 设置并部署；至少保留一个方案。",
+               {detail_x, S(476), content.right - S(36),
+                S(500)},
+               palette_.ink2, DT_LEFT | DT_TOP | DT_WORDBREAK);
+  } else {
+    DrawEmptyState(dc, list_frame_, schemas_.empty() ? L"尚无输入方案；可从文件夹或 YAML 文件导入。" : L"请选择一个方案。");
+    DrawTextIn(dc, font_small_, L"选择一个方案查看详情。",
+               {detail_x, S(122), content.right - S(36),
+                S(150)},
+               palette_.ink2);
+  }
+
+}
+
+void SettingsWindow::DrawDictionary(HDC dc, const RECT& content) {
+  const int left = content.left + S(36);
+  const int list_w = S(500);
+  DrawSection(dc, left, S(94), L"USER DICTIONARY", L"用户词典");
+  DrawTextIn(dc, font_num_,
+             L"共 " + std::to_wstring(dictionaries_.size()) + L" 个用户词典",
+             {left, S(66), left + list_w, S(86)}, palette_.ink2,
+             DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+  DrawEmptyList(dc, list_frame_);
+  const int detail_x = list_frame_.right + S(28);
+  DrawSection(dc, detail_x, S(94), L"DETAIL", L"词库工具");
+  const int index = controls_.count(kDictList)
+                        ? static_cast<int>(
+                              SendMessageW(controls_[kDictList], LB_GETCURSEL, 0, 0))
+                        : -1;
+  if (index >= 0 && index < static_cast<int>(dictionaries_.size())) {
+    DrawTextIn(dc, font_ui_bold_, dictionaries_[index].name,
+               {detail_x, S(122), content.right - S(36),
+                S(148)},
+               palette_.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE |
+                                 DT_END_ELLIPSIS);
+    DrawTextIn(dc, font_tiny_, L"快照目录",
+               {detail_x, S(154), content.right - S(36),
+                S(172)},
+               palette_.ink2);
+    DrawTextIn(dc, font_tiny_,
+               snapshot_dir_.empty() ? L"（本次会话尚未取得同步目录）" : snapshot_dir_,
+               {detail_x, S(174), content.right - S(36),
+                S(210)},
+               palette_.ink2, DT_LEFT | DT_TOP | DT_WORDBREAK |
+                                  DT_END_ELLIPSIS);
+    DrawTextIn(dc, font_tiny_, L"备份与恢复走同一部署维护通道；导入会合并词条，不删除现有内容。",
+               {detail_x, S(430), content.right - S(36),
+                S(486)},
+               palette_.ink2, DT_LEFT | DT_TOP | DT_WORDBREAK);
+  } else {
+    DrawEmptyState(dc, list_frame_, dictionaries_.empty() ? L"当前没有用户词典；输入后会自动出现在这里。" : L"请选择一个用户词典查看可用操作。");
+    DrawTextIn(dc, font_small_, L"选择一个用户词典查看可用操作。",
+               {detail_x, S(122), content.right - S(36),
+                S(150)},
+               palette_.ink2);
+  }
+}
+
+void SettingsWindow::DrawBackup(HDC dc, const RECT& content) {
+  const int left = content.left + S(36);
+  const int list_w = S(560);
+  DrawSection(dc, left, S(94), L"BACKUP", L"备份与恢复");
+  const auto names = SelectedBackupNames();
+  uintmax_t selected_bytes = 0;
+  const auto& source = restore_mode_ ? manifest_items_ : backup_files_;
+  for (const auto& name : names) {
+    auto it = std::find_if(source.begin(), source.end(),
+                           [&](const auto& entry) { return entry.name == name; });
+    if (it != source.end())
+      selected_bytes += it->size;
+  }
+  DrawTextIn(dc, font_num_,
+             L"已选 " + std::to_wstring(names.size()) + L" / " +
+                 std::to_wstring(source.size()) +
+                 (restore_mode_ ? L" 项" : L" 个文件"),
+             {left, S(66), left + list_w, S(86)}, palette_.ink2,
+             DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+  DrawEmptyList(dc, list_frame_);
+  const int detail_x = list_frame_.right + S(28);
+  DrawSection(dc, detail_x, S(94), restore_mode_ ? L"RESTORE" : L"ARCHIVE",
+              restore_mode_ ? L"恢复清单" : L"创建备份");
+  std::wstring text;
+  if (restore_mode_) {
+    text = L"清单\n" + manifest_path_.filename().wstring() +
+           L"\n\n所选文件先校验 SHA-256；同名冲突会单独询问，取消不会改动任何文件。";
+  } else {
+    text =
+        L"备份只包含 Rime 顶层设置、方案和配套词典 YAML，不含用户词库、同步内容、脚本或编译缓存。"
+        L"\n\n选择左侧文件后创建新备份目录。";
+  }
+  DrawTextIn(dc, font_small_, text,
+             {detail_x, S(142), content.right - S(36),
+              S(268)},
+             palette_.ink2, DT_LEFT | DT_TOP | DT_WORDBREAK);
+  DrawTextIn(dc, font_num_, L"所选大小 " + FormatBytes(selected_bytes),
+             {detail_x, S(404), content.right - S(36),
+              S(426)},
+             palette_.ink2);
+  DrawTextIn(dc, font_tiny_,
+             restore_mode_
+                 ? L"恢复会临时进入维护模式；完成后输入服务自动恢复。"
+                 : L"备份目录必须位于 Rime 用户目录之外。",
+             {detail_x, S(444), content.right - S(36),
+              S(490)},
+             palette_.ink2, DT_LEFT | DT_TOP | DT_WORDBREAK);
+}
+
+void SettingsWindow::DrawAdvanced(HDC dc, const RECT& content) {
+  const int left = content.left + S(36);
+
+  const int right = content.right - S(36);
+  std::wstring version = u8tow(WEASEL_VERSION);
+  DrawTextIn(dc, font_num_, L"版本 " + version + L" │ ENDFIELD IME",
+             {left, S(126), right, S(148)}, palette_.ink);
+  DrawTextIn(dc, font_tiny_, L"用户数据目录",
+             {left, S(156), right, S(174)}, palette_.ink2);
+  DrawTextIn(dc, font_tiny_, callbacks_.user_data_dir.wstring(),
+             {left, S(176), right, S(196)}, palette_.ink2,
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+  DrawTextIn(dc, font_small_,
+             L"经典设置提供完整样式键与逐项配色编辑。",
+             {left, S(366), right, S(414)}, palette_.ink2,
+             DT_LEFT | DT_TOP | DT_WORDBREAK);
+  DrawTextIn(dc, font_tiny_,
+             L"字体：Saira（SIL Open Font License 1.1）随程序以资源嵌入，不安装到系统；"
+             L"中文使用 Microsoft YaHei，高对比模式回落系统字体。",
+             {left, S(400), right, S(450)}, palette_.ink2,
+             DT_LEFT | DT_TOP | DT_WORDBREAK);
+  DrawTextIn(dc, font_tiny_,
+             L"本设置窗不会改写安装身份；所有写操作都经过部署器互斥、输入服务维护和"
+             L"文件校验。",
+             {left, S(466), right, S(510)}, palette_.ink2,
+             DT_LEFT | DT_TOP | DT_WORDBREAK);
+  if (!palette_.high_contrast) {
+    HBRUSH accent = CreateSolidBrush(palette_.signal);
+    FillRect(dc, &RECT{left, S(522), left + S(3), S(545)},
+             accent);
+    DeleteObject(accent);
+  }
+  DrawTextIn(dc, font_tiny_, L"经典设置会打开旧版对话框；主流程不依赖它。",
+             {left + S(14), S(520), right, S(548)},
+             palette_.ink2);
+}
+
+void SettingsWindow::DrawFooter(HDC dc, const RECT& content) {
+  const int left = content.left + S(36);
+  const int right = content.right - S(36);
+  DrawRule(dc, left, footer_.top, right, palette_.rule);
+  std::wstring text = status_;
+  if (text.empty()) {
+    switch (page_) {
+      case SettingsPage::Appearance:
+        text = dirty_ ? L"有未保存的外观更改。" : L"更改只影响候选窗；保存后重启输入服务。";
+        break;
+      case SettingsPage::Schemas:
+        text = L"方案启停是设置；应用后才部署。导入不会覆盖已有文件。";
+        break;
+      case SettingsPage::Dictionary:
+        text = L"选择词典后使用右侧工具；所有操作都有结果状态，不静默成功。";
+        break;
+      case SettingsPage::Backup:
+        text = L"备份不含用户词库；恢复只写入所选配置并重新部署。";
+        break;
+      case SettingsPage::Advanced:
+        text = L"高级入口保留旧功能；主流程保持统一外观。";
+        break;
+    }
+  }
+  if (status_error_) {
+    HBRUSH accent = CreateSolidBrush(palette_.signal);
+    FillRect(dc, &RECT{left, footer_.top + S(15), left + S(3),
+                       footer_.top + S(31)},
+             accent);
+    DeleteObject(accent);
+  }
+  DrawTextIn(dc, font_small_, text,
+             {left + S(12), footer_.top + S(8),
+              right - S(116), footer_.top + S(42)},
+             status_error_ ? palette_.ink : palette_.ink2,
+             DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
+  DrawTextIn(dc, font_tiny_, L"ENDFIELD IME │ 设置",
+             {right - S(250), footer_.top + S(10),
+              right - S(106), footer_.top + S(28)},
+             palette_.ink2, DT_RIGHT | DT_VCENTER | DT_SINGLELINE, S(1));
+}
+
+void SettingsWindow::DrawEmptyState(HDC dc, const RECT& frame,
+                                    const wchar_t* message) {
+  DrawTextIn(dc, font_small_, message,
+             {frame.left + S(16), frame.top + S(20),
+              frame.right - S(16), frame.bottom - S(16)},
+             palette_.ink2, DT_LEFT | DT_TOP | DT_WORDBREAK);
+}
+
+void SettingsWindow::DrawEmptyList(HDC dc, const RECT& frame) {
+  DrawRule(dc, frame.left, frame.top, frame.right, palette_.rule);
+  DrawRule(dc, frame.left, frame.bottom - 1, frame.right, palette_.rule);
+  HPEN pen = CreatePen(PS_SOLID, 1, palette_.rule);
+  HGDIOBJ old = SelectObject(dc, pen);
+  MoveToEx(dc, frame.left, frame.top, nullptr);
+  LineTo(dc, frame.left, frame.bottom);
+  MoveToEx(dc, frame.right - 1, frame.top, nullptr);
+  LineTo(dc, frame.right - 1, frame.bottom);
+  SelectObject(dc, old);
+  DeleteObject(pen);
+  HWND list = nullptr;
+  if (page_ == SettingsPage::Schemas)
+    list = controls_.count(kSchemaList) ? controls_[kSchemaList] : nullptr;
+  else if (page_ == SettingsPage::Dictionary)
+    list = controls_.count(kDictList) ? controls_[kDictList] : nullptr;
+  else if (page_ == SettingsPage::Backup)
+    list = controls_.count(kBackupList) ? controls_[kBackupList] : nullptr;
+  else if (page_ == SettingsPage::Appearance)
+    list = controls_.count(kSchemeList) ? controls_[kSchemeList] : nullptr;
+  if (!list || IsWindowVisible(list))
+    return;
+  const wchar_t* empty = L"这里还没有内容。";
+  if (page_ == SettingsPage::Schemas)
+    empty = L"没有找到输入方案。可从文件夹或单个 YAML 导入。";
+  else if (page_ == SettingsPage::Dictionary)
+    empty = L"当前没有用户词典；输入后会自动出现在这里。";
+  else if (page_ == SettingsPage::Backup)
+    empty = restore_mode_ ? L"备份清单没有条目。"
+                          : L"用户目录里没有可备份的顶层配置。";
+  else if (page_ == SettingsPage::Appearance)
+    empty = L"没有可用的预设配色方案。";
+  DrawTextIn(dc, font_small_, empty,
+             {frame.left + S(16), frame.top + S(16),
+              frame.right - S(16), frame.bottom - S(16)},
+             palette_.ink2, DT_LEFT | DT_TOP | DT_WORDBREAK);
+}
+
+void SettingsWindow::DrawButton(const DRAWITEMSTRUCT* item) {
+  HDC dc = item->hDC;
+  const RECT rect = item->rcItem;
+  const int id = static_cast<int>(item->CtlID);
+  FillRect(dc, &rect, brush_paper_);
+  const bool hot = hot_[id];
+  const bool pressed = (item->itemState & ODS_SELECTED) != 0;
+  const bool focused = (item->itemState & ODS_FOCUS) != 0;
+  const auto draw_hover = [&](COLORREF base, int cut) {
+    FillCut(dc, rect, base, cut, palette_.rule);
+    if (!hot || palette_.high_contrast)
+      return;
+    const bool animate = weasel::EffectiveEndfieldMotion(appearance_.motion) != 0;
+    const float progress = animate
+        ? (std::min)(1.0f, float(GetTickCount64() - hover_start_[id]) / 180.0f)
+        : 1.0f;
+    const int saved = SaveDC(dc);
+    IntersectClipRect(dc, rect.left, rect.top,
+                      rect.left + int((rect.right - rect.left) * weasel::EndfieldMechanicalProgress(progress)),
+                      rect.bottom);
+    FillCut(dc, rect, palette_.signal, cut);
+    RestoreDC(dc, saved);
+  };
+
+  if (id >= kNavFirst && id <= kNavLast) {
+    FillRect(dc, const_cast<RECT*>(&rect), brush_nav_);
+    const int index = id - kNavFirst;
+    const bool current = static_cast<int>(page_) == index;
+    if (current) {
+      FillCut(dc, rect, palette_.high_contrast
+                            ? GetSysColor(COLOR_HIGHLIGHT)
+                            : palette_.signal,
+              S(7));
+    } else if (hot) {
+      HBRUSH hover = CreateSolidBrush(palette_.navHover);
+      FillRect(dc, const_cast<RECT*>(&rect), hover);
+      DeleteObject(hover);
+    }
+    const COLORREF ink = current
+                             ? (palette_.high_contrast
+                                    ? GetSysColor(COLOR_HIGHLIGHTTEXT)
+                                    : palette_.onSignal)
+                             : palette_.navText;
+    const COLORREF muted = current ? ink : palette_.navMuted;
+    DrawTextIn(dc, font_num_, kNavs[index].number,
+               {rect.left + S(16), rect.top + S(12),
+                rect.left + S(42), rect.top + S(52)},
+               muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE, S(1));
+    DrawTextIn(dc, font_nav_en_, kNavs[index].english,
+               {rect.left + S(46), rect.top + S(10),
+                rect.right - S(10), rect.top + S(28)},
+               muted, DT_LEFT | DT_VCENTER | DT_SINGLELINE, S(1));
+    DrawTextIn(dc, font_nav_cn_, kNavs[index].chinese,
+               {rect.left + S(46), rect.top + S(28),
+                rect.right - S(18), rect.top + S(54)},
+               ink);
+    if (focused)
+      DrawFocus(dc, rect);
+    return;
+  }
+
+  const bool segment = (id >= kThemeEndfield && id <= kThemeClassic) ||
+                       (id >= kColorSystem && id <= kColorDark) ||
+                       (id >= kSchemeTargetLight && id <= kSchemeTargetDark) ||
+                       (id >= kLayoutInherit && id <= kLayoutVerticalText) ||
+                       (id >= kMotionOff && id <= kMotionFull);
+  const bool toggle = id == kFullscreen || id == kInheritFont ||
+                      id == kContours;
+  const bool primary = id == kSaveAppearance || id == kSchemaApply ||
+                       id == kBackupCreate || id == kBackupRestore ||
+                       id == kDictBackup;
+  const bool checked = SendMessageW(item->hwndItem, BM_GETCHECK, 0, 0) ==
+                       BST_CHECKED;
+
+  if (toggle) {
+    FillRect(dc, const_cast<RECT*>(&rect), brush_paper_);
+    RECT box = {rect.left + S(2), rect.top + (rect.bottom - rect.top - S(16)) / 2,
+                rect.left + S(18),
+                rect.top + (rect.bottom - rect.top + S(16)) / 2};
+    DrawCheck(dc, box, checked);
+    DrawTextIn(dc, font_small_, WindowText(item->hwndItem),
+               {box.right + S(8), rect.top, rect.right - S(6),
+                rect.bottom},
+               palette_.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    if (focused)
+      DrawFocus(dc, rect);
+    return;
+  }
+
+  if (segment) {
+    if (checked) {
+      FillCut(dc, rect, palette_.ink, S(5));
+    } else {
+      draw_hover(palette_.panel, S(5));
+    }
+    DrawTextIn(dc, font_small_, WindowText(item->hwndItem),
+               {rect.left + S(10), rect.top, rect.right - S(10),
+                rect.bottom},
+               checked ? palette_.paper : (hot ? palette_.onSignal : palette_.ink),
+               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    if (focused)
+      DrawFocus(dc, rect);
+    return;
+  }
+
+  if (primary) {
+    const bool accent = hot || focused || pressed;
+    FillCut(dc, rect, accent ? palette_.signal : palette_.ink, S(7));
+    DrawTextIn(dc, font_ui_bold_, WindowText(item->hwndItem),
+               {rect.left + S(12), rect.top, rect.right - S(12),
+                rect.bottom},
+               accent ? palette_.onSignal : palette_.paper,
+               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    if (focused)
+      DrawFocus(dc, rect);
+    return;
+  }
+
+  draw_hover(palette_.panel, S(6));
+  DrawTextIn(dc, font_small_, WindowText(item->hwndItem),
+             {rect.left + S(10), rect.top, rect.right - S(10),
+              rect.bottom},
+             hot ? palette_.onSignal : palette_.ink,
+             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+  if (focused)
+    DrawFocus(dc, rect);
+}
+
+void SettingsWindow::DrawListItem(const DRAWITEMSTRUCT* item) {
+  if (item->itemID == static_cast<UINT>(-1))
+    return;
+  HDC dc = item->hDC;
+  const RECT rect = item->rcItem;
+  const bool selected = (item->itemState & ODS_SELECTED) != 0;
+  FillRect(dc, const_cast<RECT*>(&rect),
+           selected ? brush_chip_ : brush_panel_);
+  if (item->itemState & ODS_FOCUS)
+    DrawFocusRect(dc, &rect);
+  const int index = static_cast<int>(item->itemID);
+  const int left = rect.left + S(12);
+
+  const auto checkbox = [&](bool checked, int x) {
+    RECT box = {x, rect.top + (rect.bottom - rect.top - S(16)) / 2,
+                x + S(16),
+                rect.top + (rect.bottom - rect.top + S(16)) / 2};
+    DrawCheck(dc, box, checked);
+    return box.right;
+  };
+
+  if (item->CtlID == kSchemeList) {
+    if (index < 0 || index >= static_cast<int>(schemes_.size()))
+      return;
+    const auto& scheme = schemes_[index];
+    const bool active = (scheme_target_dark_ ? dark_scheme_ : light_scheme_) ==
+                        scheme.color_scheme_id;
+    if (active) {
+      HBRUSH accent = CreateSolidBrush(palette_.signal);
+      FillRect(dc, &RECT{rect.left, rect.top, rect.left + S(3),
+                         rect.bottom},
+               accent);
+      DeleteObject(accent);
+    }
+    DrawTextIn(dc, font_small_, u8tow(scheme.name.empty() ? scheme.color_scheme_id
+                                                          : scheme.name),
+               {left + S(4), rect.top, rect.right - S(70),
+                rect.bottom},
+               selected ? palette_.ink : palette_.ink,
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    DrawTextIn(dc, font_tiny_, scheme.author.empty() ? L"" : u8tow(scheme.author),
+               {rect.right - S(140), rect.top, rect.right - S(8),
+                rect.bottom},
+               palette_.ink2, DT_RIGHT | DT_VCENTER | DT_SINGLELINE |
+                                  DT_END_ELLIPSIS);
+    if (active) {
+      DrawTextIn(dc, font_tiny_, L"当前",
+                 {rect.right - S(44), rect.top, rect.right - S(8),
+                  rect.bottom},
+                 palette_.ink, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    }
+    return;
+  }
+
+  if (item->CtlID == kSchemaList) {
+    if (index < 0 || index >= static_cast<int>(schemas_.size()))
+      return;
+    const auto& schema = schemas_[index];
+    const int after = checkbox(schema.selected, left);
+    DrawTextIn(dc, font_num_, L"0" + std::to_wstring(index + 1),
+               {after + S(10), rect.top + S(4), after + S(44),
+                rect.top + S(24)},
+               palette_.ink2);
+    DrawTextIn(dc, font_ui_bold_, schema.name,
+               {after + S(50), rect.top + S(4),
+                rect.right - S(90), rect.top + S(28)},
+               palette_.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE |
+                                 DT_END_ELLIPSIS);
+    DrawTextIn(dc, font_num_, u8tow(schema.id),
+               {after + S(50), rect.top + S(28),
+                rect.right - S(90), rect.bottom - S(3)},
+               palette_.ink2, DT_LEFT | DT_VCENTER | DT_SINGLELINE |
+                                  DT_END_ELLIPSIS);
+    if (!schema.author.empty())
+      DrawTextIn(dc, font_tiny_, schema.author,
+                 {rect.right - S(90), rect.top + S(6),
+                  rect.right - S(10), rect.top + S(26)},
+                 palette_.ink2, DT_RIGHT | DT_VCENTER | DT_SINGLELINE |
+                                    DT_END_ELLIPSIS);
+    return;
+  }
+
+  if (item->CtlID == kDictList) {
+    if (index < 0 || index >= static_cast<int>(dictionaries_.size()))
+      return;
+    DrawTextIn(dc, font_num_, L"0" + std::to_wstring(index + 1),
+               {left, rect.top, left + S(34), rect.bottom},
+               palette_.ink2);
+    DrawTextIn(dc, font_ui_, dictionaries_[index].name,
+               {left + S(42), rect.top, rect.right - S(16),
+                rect.bottom},
+               palette_.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE |
+                                 DT_END_ELLIPSIS);
+    return;
+  }
+
+  if (item->CtlID == kBackupList) {
+    const auto& source = restore_mode_ ? manifest_items_ : backup_files_;
+    if (index < 0 || index >= static_cast<int>(source.size()))
+      return;
+    const int after = checkbox(selected, left);
+    DrawTextIn(dc, font_num_, L"0" + std::to_wstring(index + 1),
+               {after + S(10), rect.top, after + S(40),
+                rect.bottom},
+               palette_.ink2);
+    DrawTextIn(dc, font_ui_, source[index].name,
+               {after + S(44), rect.top, rect.right - S(90),
+                rect.bottom},
+               palette_.ink, DT_LEFT | DT_VCENTER | DT_SINGLELINE |
+                                 DT_END_ELLIPSIS);
+    if (!restore_mode_) {
+      DrawTextIn(dc, font_num_, FormatBytes(source[index].size),
+                 {rect.right - S(88), rect.top, rect.right - S(10),
+                  rect.bottom},
+                 palette_.ink2, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    }
+    return;
+  }
+}
+
+bool SettingsWindow::OnDrawItem(const DRAWITEMSTRUCT* item) {
+  if (!item)
+    return false;
+  if (item->CtlType == ODT_BUTTON) {
+    DrawButton(item);
+    return true;
+  }
+  if (item->CtlType == ODT_LISTBOX) {
+    DrawListItem(item);
+    return true;
+  }
+  return false;
+}
+
+HBRUSH SettingsWindow::OnCtlColor(HDC dc) {
+  SetTextColor(dc, palette_.ink);
+  SetBkColor(dc, palette_.panel);
+  SetBkMode(dc, OPAQUE);
+  return brush_panel_;
+}
+
+// ---------------------------------------------------------------------------
+// Utility
+
+HFONT SettingsWindow::FontFor(HFONT font) const {
+  if (palette_.high_contrast)
+    return static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+  return font;
+}
+
+const ColorSchemeInfo* SettingsWindow::FindScheme(const std::string& id) const {
+  for (const auto& scheme : schemes_) {
+    if (scheme.color_scheme_id == id)
+      return &scheme;
+  }
+  return nullptr;
+}
+
+void SettingsWindow::SetStatus(std::wstring text, bool error) {
+  status_ = std::move(text);
+  status_error_ = error;
+  InvalidateRect(dialog_, nullptr, FALSE);
+}
+
+bool SettingsWindow::BeginBusy(const std::wstring& text) {
+  if (busy_)
+    return false;
+  busy_ = true;
+  status_ = text;
+  status_error_ = false;
+  InvalidateRect(dialog_, nullptr, FALSE);
+  UpdateWindow(dialog_);
+  return true;
+}
+
+void SettingsWindow::EndBusy() {
+  busy_ = false;
+  InvalidateRect(dialog_, nullptr, FALSE);
+}
+
+void SettingsWindow::OnMinMaxInfo(MINMAXINFO* info) {
+  if (!info)
+    return;
+  MONITORINFO monitor{sizeof(MONITORINFO)};
+  if (!GetMonitorInfoW(MonitorFromWindow(dialog_, MONITOR_DEFAULTTOPRIMARY),
+                       &monitor))
+    return;
+  const int work_width =
+      MulDiv(monitor.rcWork.right - monitor.rcWork.left, 96, dpi_) - 24;
+  const int work_height =
+      MulDiv(monitor.rcWork.bottom - monitor.rcWork.top, 96, dpi_) - 24;
+  const int min_width = (std::max)(640, (std::min)(kMinWidth, work_width));
+  const int min_height = (std::max)(440, (std::min)(kMinHeight, work_height));
+  RECT wanted = {0, 0, S(min_width), S(min_height)};
+  AdjustWindowRectEx(&wanted, kDialogStyle, FALSE, 0);
+  info->ptMinTrackSize.x = wanted.right - wanted.left;
+  info->ptMinTrackSize.y = wanted.bottom - wanted.top;
+}
+
+void SettingsWindow::OnDpiChanged(int dpi, const RECT* suggested) {
+  if (!dpi)
+    dpi = 96;
+  dpi_ = dpi;
+  if (suggested)
+    SetWindowPos(dialog_, nullptr, suggested->left, suggested->top,
+                 suggested->right - suggested->left,
+                 suggested->bottom - suggested->top,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+  UpdateLayoutScale();
+  CreateFonts();
+  RecreateBrushes();
+  Layout();
+  ApplyListTheme();
+  UpdatePreview();
+  InvalidateRect(dialog_, nullptr, FALSE);
+}
+
+void SettingsWindow::UpdateLayoutScale() {
+  if (!dialog_)
+    return;
+  RECT client{};
+  if (!GetClientRect(dialog_, &client) || client.right <= 0 || client.bottom <= 0)
+    return;
+  const double available_width = client.right * 96.0 / dpi_;
+  const double available_height = client.bottom * 96.0 / dpi_;
+  double scale = (std::min)(1.0, (std::min)(available_width / kBaseWidth,
+                                           available_height / kBaseHeight));
+  scale = (std::max)(0.55, scale);
+  scale_ = scale;
+}
+
+void SettingsWindow::CenterWindow(HWND window, HWND owner) {
+  if (!window)
+    return;
+  MONITORINFO monitor{sizeof(MONITORINFO)};
+  const HMONITOR monitor_handle =
+      MonitorFromWindow(owner ? owner : window, MONITOR_DEFAULTTOPRIMARY);
+  if (!GetMonitorInfoW(monitor_handle, &monitor))
+    return;
+  RECT desired{0, 0, S(kBaseWidth), S(kBaseHeight)};
+  AdjustWindowRectEx(&desired, kDialogStyle, FALSE, 0);
+  int width = desired.right - desired.left;
+  int height = desired.bottom - desired.top;
+  width = (std::min)(width, int(monitor.rcWork.right - monitor.rcWork.left) - 16);
+  height = (std::min)(height, int(monitor.rcWork.bottom - monitor.rcWork.top) - 16);
+  const int x = (std::max)(monitor.rcWork.left,
+                           monitor.rcWork.left +
+                               (monitor.rcWork.right - monitor.rcWork.left -
+                                width) /
+                                   2);
+  const int y = (std::max)(monitor.rcWork.top,
+                           monitor.rcWork.top +
+                               (monitor.rcWork.bottom - monitor.rcWork.top -
+                                height) /
+                                   2);
+  SetWindowPos(window, nullptr, x, y, width, height,
+               SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void SettingsWindow::OnSystemAppearanceChanged() {
+  const bool before = palette_.dark;
+  const bool high_before = palette_.high_contrast;
+  InitPalette();
+  if (palette_.dark != before || palette_.high_contrast != high_before) {
+    RecreateBrushes();
+    ApplyWindowTheme();
+    ApplyListTheme();
+    Layout();
+    UpdatePreview();
+    InvalidateRect(dialog_, nullptr, FALSE);
+  }
+}
+
+void SettingsWindow::RequestClose() {
+  if (busy_)
+    return;
+  if (dirty_) {
+    if (MessageBoxW(dialog_,
+                    L"有未保存的外观更改。关闭后不会保存这些更改。",
+                    L"放弃未保存的更改？",
+                    MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES)
+      return;
+  }
+  if (preview_)
+    preview_->Hide();
+  EndDialog(dialog_, IDCANCEL);
+}
+
+LRESULT CALLBACK SettingsWindow::ButtonSubclass(HWND window,
+                                                 UINT message,
+                                                 WPARAM wparam,
+                                                 LPARAM lparam,
+                                                 UINT_PTR id,
+                                                 DWORD_PTR ref) {
+  auto* self = reinterpret_cast<SettingsWindow*>(ref);
+  if (message == BM_SETCHECK) {
+    self->checked_[static_cast<int>(id)] = wparam == BST_CHECKED;
+    InvalidateRect(window, nullptr, FALSE);
+    return 0;
+  }
+  if (message == BM_GETCHECK)
+    return self->checked_[static_cast<int>(id)] ? BST_CHECKED : BST_UNCHECKED;
+  if (message == WM_MOUSEMOVE) {
+    if (!self->hot_[static_cast<int>(id)]) {
+      self->hot_[static_cast<int>(id)] = true;
+      self->hover_start_[static_cast<int>(id)] = GetTickCount64();
+      if (weasel::EffectiveEndfieldMotion(self->appearance_.motion) &&
+          !self->palette_.high_contrast)
+        SetTimer(window, 1, 16, nullptr);
+      TRACKMOUSEEVENT track{sizeof(TRACKMOUSEEVENT), TME_LEAVE, window, 0};
+      TrackMouseEvent(&track);
+      InvalidateRect(window, nullptr, FALSE);
+    }
+  } else if (message == WM_MOUSELEAVE) {
+    self->hot_[static_cast<int>(id)] = false;
+    InvalidateRect(window, nullptr, FALSE);
+    KillTimer(window, 1);
+  } else if (message == WM_TIMER && wparam == 1) {
+    InvalidateRect(window, nullptr, FALSE);
+    if (GetTickCount64() - self->hover_start_[static_cast<int>(id)] >= 180 ||
+        !weasel::EffectiveEndfieldMotion(self->appearance_.motion))
+      KillTimer(window, 1);
+    return 0;
+  } else if (message == WM_NCDESTROY) {
+    KillTimer(window, 1);
+    RemoveWindowSubclass(window, ButtonSubclass, id);
+  }
+  return DefSubclassProc(window, message, wparam, lparam);
+}
+
+}  // namespace
+
+INT_PTR ShowEndfieldSettings(HWND owner,
+                             const ManagementCenterCallbacks& callbacks,
+                             SettingsPage initial_page) {
+  SettingsWindow window(owner, callbacks, initial_page);
+  return window.DoModal();
+}
+
+}  // namespace weasel::deployer

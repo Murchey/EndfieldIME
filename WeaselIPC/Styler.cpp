@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include <EndfieldAppearance.h>
 #include "Deserializer.h"
 #include "Styler.h"
 
@@ -15,15 +16,17 @@ void Styler::Store(weasel::Deserializer::KeyType const& key,
 
   UIStyle& sty = *m_pTarget->p_style;
   if (key[0] == L"appearance") {
-    if (key.size() == 2 && key[1] == L"v1" &&
-        (value == L"0" || value == L"1" || value == L"2")) {
-      sty.endfield_theme = value != L"0";
-      sty.endfield_contours = value == L"2";
-    }
+    // v1 carries the legacy skin/contours bits; motion is an additive key.
+    if (key.size() == 2)
+      ApplyEndfieldAppearanceIPCEntry(sty, key[1], value);
     return;
   }
+  // A plain style archive clears the optional appearance overlay. The server
+  // always sends style first and re-sends appearance in the same response
+  // when the Endfield look is active.
   sty.endfield_theme = 0;
   sty.endfield_contours = false;
+  sty.endfield_motion = kEndfieldMotionDefault;
   std::wstringstream ss(value);
   boost::archive::text_wiarchive ia(ss);
 

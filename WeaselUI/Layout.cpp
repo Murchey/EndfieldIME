@@ -41,6 +41,13 @@ Layout::Layout(const UIStyle& style,
     _style.shadow_offset_x = (int)(_style.shadow_offset_x * scale);
     _style.shadow_offset_y = (int)(_style.shadow_offset_y * scale);
   }
+  if (pD2D && _style.endfield_theme && _style.endfield_contours &&
+      candidates_count > 0) {
+    // Reserve two quiet corner strips without changing text hit regions.
+    const int contour_gutter = static_cast<int>(16 * pD2D->m_dpiScaleLayout);
+    _style.margin_y = (std::max)(_style.margin_y, contour_gutter);
+    _style.margin_x = (std::max)(_style.margin_x, contour_gutter);
+  }
   real_margin_x = ((abs(_style.margin_x) > _style.hilite_padding_x)
                        ? abs(_style.margin_x)
                        : _style.hilite_padding_x);

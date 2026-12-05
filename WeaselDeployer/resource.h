@@ -7,6 +7,8 @@
 #define IDI_WEASELDEPLOYER              107
 #define IDI_SMALL                       108
 #define IDR_MAINFRAME                   128
+#define IDR_SAIRA_FONT                  160
+#define IDR_SAIRA_LICENSE               161
 #define IDD_SWITCHER_SETTING            129
 #define IDD_STYLE_SETTING               130
 #define IDI_DEPLOY                      131

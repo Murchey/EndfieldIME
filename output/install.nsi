@@ -1,4 +1,4 @@
-﻿; weasel installation script
+﻿; EndfieldIME installation script
 !include FileFunc.nsh
 !include LogicLib.nsh
 !include MUI2.nsh
@@ -240,6 +240,7 @@ program_files:
   File "LICENSE.txt"
   File "README.txt"
   File "7-zip-license.txt"
+  File /oname=Saira-OFL.txt "..\WeaselDeployer\res\Saira-OFL.txt"
   File /nonfatal "WinSparkle-COPYING.txt"
   File "7z.dll"
   File "7z.exe"

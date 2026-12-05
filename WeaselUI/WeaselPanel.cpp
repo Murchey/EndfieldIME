@@ -1,4 +1,5 @@
 #include "WeaselPanel.h"
+#include "EndfieldMotion.h"
 #include "EndfieldContours.h"
 #include <EndfieldAppearance.h>
 #include "FullScreenLayout.h"
@@ -119,6 +120,9 @@ HWND WeaselPanel::hwnd() const {
 }
 
 void WeaselPanel::_ClearTimers() {
+  if (m_revealActive && m_pD2D) {
+    _FinishReveal();
+  }
   if (!m_hWnd)
     return;
   if (m_clickTimer) {
@@ -151,6 +155,17 @@ bool WeaselPanel::IsCountingDown() const {
 void WeaselPanel::ShowWindow(int nCmdShow) {
   if (IsLoaderLockHeld())
     return;
+  const bool was_visible = m_hWnd && IsWindowVisible(m_hWnd);
+  if (nCmdShow == SW_HIDE) {
+    m_revealArmed = false;
+    m_revealShown = false;
+    if (m_revealActive && m_pD2D) {
+      _FinishReveal();
+    }
+  } else if (!was_visible && !m_revealShown && m_style.endfield_theme &&
+             m_candidateCount) {
+    m_revealArmed = true;
+  }
   ::ShowWindow(m_hWnd, nCmdShow);
   if (m_pD2D) {
     if (nCmdShow != SW_HIDE) {
@@ -334,6 +349,8 @@ void WeaselPanel::_UpdateHideCandidates() {
 void WeaselPanel::Refresh() {
   if (!m_hWnd || IsLoaderLockHeld())
     return;
+  if (m_revealActive)
+    _FinishReveal();
   if (!m_pD2D)
     m_pD2D = std::make_shared<D2D>(m_style);
   m_pD2D->AttachWindow(m_hWnd);
@@ -458,7 +475,7 @@ void WeaselPanel::_UpdateOffsetY(CRect& arc, CRect& prc) {
   }
 }
 
-void WeaselPanel::DoPaint() {
+void WeaselPanel::DoPaint(HDC print_target) {
   if (IsLoaderLockHeld() || !m_pD2D || !m_layout)
     return;
   if (!m_pD2D->IsReady()) {
@@ -532,6 +549,7 @@ void WeaselPanel::DoPaint() {
     }
   }
 
+  _DrawReveal();
   auto hrEnd = m_pD2D->dc->EndDraw();
   if (FAILED(hrEnd)) {
     DEBUG << "EndDraw failed: " << HRESULTToString(hrEnd);
@@ -539,8 +557,10 @@ void WeaselPanel::DoPaint() {
     m_pD2D->InitDirect2D();
     return;
   }
+  if (print_target)
+    _PrintClient(print_target);
   // Make the swap chain available to the composition engine
-  HRESULT hrPresent = m_pD2D->swapChain->Present(1, 0);  // sync
+  HRESULT hrPresent = m_pD2D->swapChain->Present(m_revealActive ? 0 : 1, 0);
   if (hrPresent == DXGI_ERROR_DEVICE_REMOVED ||
       hrPresent == DXGI_ERROR_DEVICE_RESET) {
     DEBUG << "Device lost during Present: " << HRESULTToString(hrPresent);
@@ -806,9 +826,7 @@ bool WeaselPanel::_DrawEndfieldSelection(const CRect& rect, uint32_t color) {
 }
 
 void WeaselPanel::_DrawEndfieldContours() {
-  if (!m_style.endfield_contours || !m_candidateCount || !m_pD2D->pTextFormat ||
-      m_pD2D->pTextFormat->GetFontSize() <
-          kContourMinPoint * m_pD2D->m_dpiScaleFontPoint)
+  if (!m_style.endfield_contours || !m_candidateCount || !m_pD2D->pTextFormat)
     return;
 
   const auto dpi = m_pD2D->m_dpiScaleLayout;
@@ -896,6 +914,95 @@ void WeaselPanel::_DrawEndfieldContours() {
     }
   }
   dc->PopAxisAlignedClip();
+}
+
+void WeaselPanel::_FinishReveal() {
+  if (m_hWnd)
+    ::KillTimer(m_hWnd, REVEAL_TIMER);
+  m_revealActive = false;
+  m_revealArmed = false;
+}
+
+void WeaselPanel::_DrawReveal() {
+  if (m_revealArmed && !m_revealShown) {
+    m_revealArmed = false;
+    m_revealShown = true;
+    m_revealDuration = EndfieldRevealDurationMs(m_style);
+    m_revealStart = GetTickCount64();
+    m_revealActive = m_revealDuration > 0 && m_candidateCount > 0;
+    if (m_revealActive && !::SetTimer(m_hWnd, REVEAL_TIMER, 16, nullptr))
+      m_revealActive = false;
+  }
+  if (!m_revealActive)
+    return;
+  const float elapsed = float(GetTickCount64() - m_revealStart);
+  if (elapsed >= m_revealDuration) {
+    _FinishReveal();
+    return;
+  }
+  CRect bounds;
+  bounds.SetRectEmpty();
+  for (int i = 0; i < m_candidateCount; ++i) {
+    const CRect candidate = _GetInflatedCandRect(i);
+    bounds.UnionRect(bounds, candidate);
+  }
+  if (bounds.IsRectEmpty())
+    return;
+  const float progress = EndfieldMechanicalProgress(elapsed / m_revealDuration);
+  const float left = float(bounds.left);
+  const float top = float(bounds.top);
+  const float right = float(bounds.right);
+  const float bottom = float(bounds.bottom);
+  const float front = left + bounds.Width() * progress;
+  auto* dc = m_pD2D->dc.Get();
+  dc->PushAxisAlignedClip(D2D1::RectF(left, top, right, bottom),
+                          D2D1_ANTIALIAS_MODE_ALIASED);
+  m_pD2D->SetBrushColor(m_style.back_color);
+  dc->FillRectangle(D2D1::RectF(front, top, right, bottom),
+                     m_pD2D->m_pBrush.Get());
+  if (m_style.endfield_motion == kEndfieldMotionFull) {
+    const float blade = (std::min)(float(DPI_SCALE(12)), bounds.Width() / 4.0f);
+    m_pD2D->SetBrushColor(m_style.text_color);
+    dc->FillRectangle(D2D1::RectF(front, top, (std::min)(right, front + blade),
+                                  bottom), m_pD2D->m_pBrush.Get());
+  }
+  dc->PopAxisAlignedClip();
+}
+
+void WeaselPanel::_PrintClient(HDC destination) {
+  if (!destination || !m_pD2D || !m_pD2D->bitmap || !m_pD2D->dc)
+    return;
+  const auto size = m_pD2D->bitmap->GetPixelSize();
+  if (!size.width || !size.height)
+    return;
+  ComPtr<ID2D1Bitmap1> readback;
+  D2D1_BITMAP_PROPERTIES1 properties = D2D1::BitmapProperties1(
+      D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+      m_pD2D->bitmap->GetPixelFormat());
+  if (FAILED(m_pD2D->dc->CreateBitmap(size, nullptr, 0, properties,
+                                     readback.GetAddressOf())) ||
+      FAILED(readback->CopyFromBitmap(nullptr, m_pD2D->bitmap.Get(), nullptr)))
+    return;
+  D2D1_MAPPED_RECT mapped{};
+  if (FAILED(readback->Map(D2D1_MAP_OPTIONS_READ, &mapped)))
+    return;
+  BITMAPINFO info{};
+  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  info.bmiHeader.biWidth = LONG(size.width);
+  info.bmiHeader.biHeight = -LONG(size.height);
+  info.bmiHeader.biPlanes = 1;
+  info.bmiHeader.biBitCount = 32;
+  info.bmiHeader.biCompression = BI_RGB;
+  if (mapped.pitch == size.width * 4) {
+    SetDIBitsToDevice(destination, 0, 0, size.width, size.height, 0, 0, 0,
+                      size.height, mapped.bits, &info, DIB_RGB_COLORS);
+  } else {
+    info.bmiHeader.biHeight = -1;
+    for (UINT row = 0; row < size.height; ++row)
+      SetDIBitsToDevice(destination, 0, row, size.width, 1, 0, 0, 0, 1,
+                        mapped.bits + row * mapped.pitch, &info, DIB_RGB_COLORS);
+  }
+  readback->Unmap();
 }
 
 void WeaselPanel::_TextOut(CRect& rc,
@@ -1092,6 +1199,7 @@ void WeaselPanel::OnDestroy() {
   ++m_layoutGeneration;
   // The next HWND starts with a small placeholder size.
   m_refreshPending = false;
+  m_revealArmed = m_revealShown = m_revealActive = false;
   m_lastWindowWidth = -1;
   m_lastWindowHeight = -1;
   m_sticky = false;
@@ -1348,15 +1456,18 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
       SetWindowLongPtr(hwnd, GWLP_USERDATA, 0);
       return DefWindowProc(hwnd, uMsg, wParam, lParam);
     case WM_MOUSEMOVE:
+      if (m_revealActive) { _FinishReveal(); RedrawWindow(); }
       OnMouseMove(uMsg, wParam, lParam);
       break;
     case WM_MOUSEACTIVATE:
       return OnMouseActive(uMsg, wParam, lParam);
     case WM_MOUSEWHEEL:
+      if (m_revealActive) { _FinishReveal(); RedrawWindow(); }
       return OnScroll(uMsg, wParam, lParam);
     case WM_LBUTTONUP:
       return OnLeftClickUp(uMsg, wParam, lParam);
     case WM_LBUTTONDOWN:
+      if (m_revealActive) { _FinishReveal(); RedrawWindow(); }
       return OnLeftClickDown(uMsg, wParam, lParam);
     case WM_DPICHANGED:
       if (IsLoaderLockHeld())
@@ -1374,7 +1485,22 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
       }
       Refresh();
       return 0;
+    case WM_PRINT:
+    case WM_PRINTCLIENT:
+      DoPaint(reinterpret_cast<HDC>(wParam));
+      return 0;
+    case WM_SETTINGCHANGE:
+    case WM_THEMECHANGED:
+      _FinishReveal();
+      Refresh();
+      return 0;
     case WM_TIMER:
+      if (wParam == REVEAL_TIMER) {
+        if (GetTickCount64() - m_revealStart >= ULONGLONG(m_revealDuration))
+          _FinishReveal();
+        InvalidateRect(m_hWnd, nullptr, FALSE);
+        return 0;
+      }
       if (wParam == AUTOREV_TIMER) {
         ::KillTimer(m_hWnd, AUTOREV_TIMER);
         m_clickTimer = 0;

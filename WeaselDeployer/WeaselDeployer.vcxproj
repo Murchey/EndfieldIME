@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" ToolsVersion="14.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -190,6 +190,8 @@
     <ClInclude Include="DictManagementDialog.h" />
     <ClInclude Include="FontSettingDialog.h" />
     <ClInclude Include="ManagementCenter.h" />
+    <ClInclude Include="ManagementService.h" />
+    <ClInclude Include="EndfieldSettingsWindow.h" />
     <ClInclude Include="Resource.h" />
     <ClInclude Include="stdafx.h" />
     <ClInclude Include="SwitcherSettingsDialog.h" />
@@ -204,6 +206,8 @@
     <ClCompile Include="DictManagementDialog.cpp" />
     <ClCompile Include="FontSettingDialog.cpp" />
     <ClCompile Include="ManagementCenter.cpp" />
+    <ClCompile Include="ManagementService.cpp" />
+    <ClCompile Include="EndfieldSettingsWindow.cpp" />
     <ClCompile Include="stdafx.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Create</PrecompiledHeader>
@@ -217,6 +221,7 @@
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="WeaselDeployer.rc" />
+    <ResourceCompile Include="EndfieldResources.rc" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\WeaselIPC\WeaselIPC.vcxproj">

@@ -923,11 +923,13 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
 
     actions.push_back("style");
     body.append(L"style=").append(ss.str()).append(L"\n");
-    if (session_status.style.endfield_theme) {
+    // The appearance action is additive: v1 keeps the legacy skin/contours
+    // meaning and motion only adds one key that old clients ignore.
+    const std::wstring appearance =
+        EndfieldAppearanceIPCBody(session_status.style);
+    if (!appearance.empty()) {
       actions.push_back("appearance");
-      body.append(session_status.style.endfield_contours
-                      ? L"appearance.v1=2\n"
-                      : L"appearance.v1=1\n");
+      body.append(appearance);
     }
     session_status.__synced = true;
   }

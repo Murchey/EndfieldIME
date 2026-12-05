@@ -35,6 +35,7 @@ class WeaselPanel {
 
   static const int AUTOREV_TIMER = 20241209;
   static const int AUTOHIDE_TIMER = 20241107;
+  static const int REVEAL_TIMER = 20261205;
 
   HWND hwnd() const;
 
@@ -43,6 +44,9 @@ class WeaselPanel {
   void _CreateLayout();
   bool _DrawPreedit(const Text& text, bool isPreedit);
   void _DrawEndfieldContours();
+  void _DrawReveal();
+  void _FinishReveal();
+  void _PrintClient(HDC destination);
   bool _DrawEndfieldSelection(const CRect& rect, uint32_t color);
   bool _DrawCandidates();
   bool _ResizeWindow();
@@ -65,7 +69,7 @@ class WeaselPanel {
 
   void _UpdateOffsetY(CRect& arc, CRect& prc);
 
-  void DoPaint();
+  void DoPaint(HDC print_target = nullptr);
   void OnDestroy();
   HRESULT OnScroll(UINT uMsg, WPARAM wParam, LPARAM lParam);
   LRESULT OnMouseMove(UINT uMsg, WPARAM wParam, LPARAM lParam);
@@ -133,6 +137,11 @@ class WeaselPanel {
   int m_lastWindowHeight = -1;
   unsigned m_layoutGeneration = 0;
   bool m_refreshPending = false;
+  bool m_revealArmed = false;
+  bool m_revealShown = false;
+  bool m_revealActive = false;
+  ULONGLONG m_revealStart = 0;
+  int m_revealDuration = 0;
 
  public:
   void ShowWithTimeout(size_t millisec);

@@ -1,0 +1,1337 @@
+#include "stdafx.h"
+#include "ManagementService.h"
+
+#include <bcrypt.h>
+#include <shobjidl.h>
+#pragma warning(disable : 4005)
+#include <rime_api.h>
+#include <rime_levers_api.h>
+#pragma warning(default : 4005)
+
+#include <WeaselUtility.h>
+#include <WeaselStyleColor.h>
+#include "UIStyleSettings.h"
+#include "resource.h"
+
+#include <algorithm>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string_view>
+#include <vector>
+
+#pragma comment(lib, "bcrypt.lib")
+
+namespace weasel::deployer {
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr wchar_t kManifest[] = L"Endfield-backup.tsv";
+constexpr char kVersion[] = "ENDFIELD-BACKUP\t1";
+constexpr size_t kMaxFiles = 1024;
+constexpr uintmax_t kYamlLimit = 1024 * 1024;
+
+class Error {
+ public:
+  explicit Error(std::wstring message) : message_(std::move(message)) {}
+  const wchar_t* what() const { return message_.c_str(); }
+
+ private:
+  std::wstring message_;
+};
+
+struct OrdinalLess {
+  bool operator()(const std::wstring& a, const std::wstring& b) const {
+    return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) ==
+           CSTR_LESS_THAN;
+  }
+};
+
+bool Same(const std::wstring& a, const std::wstring& b) {
+  return !OrdinalLess{}(a, b) && !OrdinalLess{}(b, a);
+}
+
+bool EndsWith(const std::wstring& s, std::wstring_view suffix) {
+  return s.size() >= suffix.size() &&
+         Same(s.substr(s.size() - suffix.size()), std::wstring(suffix));
+}
+
+std::string Utf8(const std::wstring& input) {
+  if (input.empty())
+    return {};
+  const auto n = static_cast<int>(input.size());
+  const int size =
+      WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, input.data(), n,
+                          nullptr, 0, nullptr, nullptr);
+  if (size <= 0)
+    throw Error(L"无法编码文件名。");
+  std::string result(size, '\0');
+  if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, input.data(), n,
+                          result.data(), size, nullptr, nullptr) != size)
+    throw Error(L"无法编码文件名。");
+  return result;
+}
+
+std::wstring Wide(const std::string& input) {
+  if (input.empty())
+    return {};
+  const auto n = static_cast<int>(input.size());
+  const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                       input.data(), n, nullptr, 0);
+  if (size <= 0)
+    throw Error(L"文件名或配置不是有效的 UTF-8。");
+  std::wstring result(size, L'\0');
+  if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, input.data(), n,
+                          result.data(), size) != size)
+    throw Error(L"文件名或配置不是有效的 UTF-8。");
+  return result;
+}
+
+bool SafeName(const std::wstring& name) {
+  if (name.empty() || name.size() > 200 || name.back() == L'.' ||
+      name.back() == L' ' ||
+      name.find_first_of(L"<>:\"/\\|?*") != std::wstring::npos ||
+      std::any_of(name.begin(), name.end(), [](wchar_t ch) { return ch < 32; }))
+    return false;
+  const auto dot = name.find(L'.');
+  auto base = name.substr(0, dot);
+  while (!base.empty() && base.back() == L' ')
+    base.pop_back();
+  if (Same(base, L"CON") || Same(base, L"PRN") || Same(base, L"AUX") ||
+      Same(base, L"NUL"))
+    return false;
+  if (base.size() == 4 &&
+      (Same(base.substr(0, 3), L"COM") || Same(base.substr(0, 3), L"LPT")) &&
+      std::wstring_view(L"0123456789¹²³").find(base.back()) !=
+          std::wstring_view::npos)
+    return false;
+  return true;
+}
+
+bool IsRecipe(const std::wstring& name) {
+  return SafeName(name) &&
+         (EndsWith(name, L".schema.yaml") || EndsWith(name, L".dict.yaml"));
+}
+
+bool IsBackupName(const std::wstring& name) {
+  static const std::set<std::wstring, OrdinalLess> core = {
+      L"default.yaml", L"default.custom.yaml", L"weasel.yaml",
+      L"weasel.custom.yaml", L"endfield.appearance.yaml"};
+  return IsRecipe(name) ||
+         (SafeName(name) &&
+          (EndsWith(name, L".custom.yaml") || core.count(name) != 0));
+}
+
+DWORD Attributes(const fs::path& path) {
+  const DWORD attrs = GetFileAttributesW(path.c_str());
+  if (attrs == INVALID_FILE_ATTRIBUTES) {
+    const DWORD err = GetLastError();
+    if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND)
+      throw Error(L"无法检查路径：\n" + path.wstring());
+  }
+  return attrs;
+}
+
+void CheckDirectory(const fs::path& path) {
+  if (!path.is_absolute() || path.lexically_normal() != path ||
+      path.root_name().native().size() != 2 ||
+      path.root_name().native().back() != L':')
+    throw Error(L"请选择本地磁盘上的目录：\n" + path.wstring());
+  fs::path current = path.root_path();
+  for (const auto& component : path.relative_path()) {
+    if (component.empty())
+      continue;
+    if (!SafeName(component.native()))
+      throw Error(L"目录包含不支持的名称：\n" + path.wstring());
+    current /= component;
+    const DWORD attrs = Attributes(current);
+    if (attrs == INVALID_FILE_ATTRIBUTES ||
+        !(attrs & FILE_ATTRIBUTE_DIRECTORY) ||
+        (attrs & FILE_ATTRIBUTE_REPARSE_POINT))
+      throw Error(L"目录不存在或包含链接/重解析点：\n" + current.wstring());
+  }
+}
+
+bool CheckFile(const fs::path& path) {
+  CheckDirectory(path.parent_path());
+  if (!SafeName(path.filename().native()))
+    throw Error(L"不支持的文件名：\n" + path.wstring());
+  const DWORD attrs = Attributes(path);
+  if (attrs == INVALID_FILE_ATTRIBUTES)
+    return false;
+  if (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT |
+               FILE_ATTRIBUTE_DEVICE))
+    throw Error(L"文件不是普通文件或是链接：\n" + path.wstring());
+  return true;
+}
+
+struct FileHash {
+  BCRYPT_ALG_HANDLE algorithm{};
+  BCRYPT_HASH_HANDLE hash{};
+  std::vector<unsigned char> state;
+  ~FileHash() {
+    if (hash)
+      BCryptDestroyHash(hash);
+    if (algorithm)
+      BCryptCloseAlgorithmProvider(algorithm, 0);
+  }
+};
+
+std::string Sha256(const fs::path& path) {
+  if (!CheckFile(path))
+    throw Error(L"文件不存在：\n" + path.wstring());
+  FileHash hasher;
+  DWORD object_size = 0, done = 0;
+  unsigned char digest[32];
+  if (BCryptOpenAlgorithmProvider(&hasher.algorithm, BCRYPT_SHA256_ALGORITHM,
+                                  nullptr, 0) < 0 ||
+      BCryptGetProperty(hasher.algorithm, BCRYPT_OBJECT_LENGTH,
+                        reinterpret_cast<PUCHAR>(&object_size),
+                        sizeof(object_size), &done, 0) < 0)
+    throw Error(L"无法初始化 SHA-256。");
+  hasher.state.resize(object_size);
+  if (BCryptCreateHash(hasher.algorithm, &hasher.hash, hasher.state.data(),
+                       object_size, nullptr, 0, 0) < 0)
+    throw Error(L"无法建立校验和。");
+  std::ifstream input(path, std::ios::binary);
+  if (!input)
+    throw Error(L"无法读取：\n" + path.wstring());
+  unsigned char buffer[32 * 1024];
+  while (input) {
+    input.read(reinterpret_cast<char*>(buffer), sizeof(buffer));
+    const auto count = input.gcount();
+    if (count > 0 &&
+        BCryptHashData(hasher.hash, buffer, static_cast<ULONG>(count), 0) < 0)
+      throw Error(L"无法计算校验和。");
+  }
+  if (input.bad() || !input.eof() ||
+      BCryptFinishHash(hasher.hash, digest, sizeof(digest), 0) < 0)
+    throw Error(L"无法计算校验和：\n" + path.wstring());
+  constexpr char hex[] = "0123456789abcdef";
+  std::string out;
+  for (unsigned char value : digest) {
+    out += hex[value >> 4];
+    out += hex[value & 15];
+  }
+  return out;
+}
+
+struct Handle {
+  explicit Handle(HANDLE handle) : value(handle) {}
+  ~Handle() {
+    if (value != INVALID_HANDLE_VALUE)
+      CloseHandle(value);
+  }
+  Handle(const Handle&) = delete;
+  Handle& operator=(const Handle&) = delete;
+  HANDLE value;
+};
+
+void CopyBytes(const fs::path& source, const fs::path& target) {
+  if (!CheckFile(source) || CheckFile(target))
+    throw Error(L"复制文件时源文件缺失或目标已存在：\n" + target.wstring());
+  Handle input(CreateFileW(
+      source.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+      FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+  BY_HANDLE_FILE_INFORMATION info{};
+  if (input.value == INVALID_HANDLE_VALUE ||
+      !GetFileInformationByHandle(input.value, &info) ||
+      (info.dwFileAttributes &
+       (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)))
+    throw Error(L"无法安全打开：\n" + source.wstring());
+  Handle output(CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr,
+                            CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+  if (output.value == INVALID_HANDLE_VALUE)
+    throw Error(L"无法建立：\n" + target.wstring());
+  char buffer[32 * 1024];
+  for (;;) {
+    DWORD read = 0, written = 0;
+    if (!ReadFile(input.value, buffer, sizeof(buffer), &read, nullptr))
+      throw Error(L"读取失败：\n" + source.wstring());
+    if (!read)
+      break;
+    if (!WriteFile(output.value, buffer, read, &written, nullptr) ||
+        written != read)
+      throw Error(L"写入失败：\n" + target.wstring());
+  }
+  if (!FlushFileBuffers(output.value))
+    throw Error(L"无法保存：\n" + target.wstring());
+}
+
+std::wstring UniqueName() {
+  GUID guid{};
+  wchar_t name[40]{};
+  if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, name, 40))
+    throw Error(L"无法创建唯一的临时目录名称。");
+  const std::wstring text(name);
+  return text.substr(1, text.size() - 2);
+}
+
+class StagingDir {
+ public:
+  StagingDir(const fs::path& parent, const wchar_t* prefix) {
+    CheckDirectory(parent);
+    path = parent / (std::wstring(prefix) + UniqueName());
+    if (!CreateDirectoryW(path.c_str(), nullptr))
+      throw Error(L"无法创建暂存目录：\n" + path.wstring());
+  }
+  ~StagingDir() {
+    if (!keep && GetFileAttributesW(path.c_str()) == FILE_ATTRIBUTE_DIRECTORY) {
+      std::error_code ignored;
+      fs::remove_all(path, ignored);
+    }
+  }
+  StagingDir(const StagingDir&) = delete;
+  StagingDir& operator=(const StagingDir&) = delete;
+  fs::path path;
+  bool keep = false;
+};
+
+struct FileEntry {
+  std::wstring name;
+  std::string checksum;
+  std::uintmax_t size = 0;
+};
+
+std::vector<FileEntry> Enumerate(const fs::path& root,
+                                 bool (*include)(const std::wstring&)) {
+  CheckDirectory(root);
+  std::vector<FileEntry> entries;
+  std::set<std::wstring, OrdinalLess> names;
+  for (const auto& item : fs::directory_iterator(root)) {
+    const auto name = item.path().filename().native();
+    if (!include(name))
+      continue;
+    if (!CheckFile(item.path()))
+      continue;
+    if (!names.insert(name).second)
+      throw Error(L"目录包含大小写冲突的文件名：\n" + name);
+    entries.push_back({name, {}, fs::file_size(item.path())});
+    if (entries.size() > kMaxFiles)
+      throw Error(L"支持的文件超过 1024 个，请先整理目录。");
+  }
+  std::sort(entries.begin(), entries.end(),
+            [](const FileEntry& a, const FileEntry& b) {
+              return OrdinalLess{}(a.name, b.name);
+            });
+  return entries;
+}
+
+fs::path PickPath(HWND owner,
+                  const wchar_t* title,
+                  bool folder,
+                  const wchar_t* pattern,
+                  const wchar_t* label,
+                  const wchar_t* default_name,
+                  bool save) {
+  CComPtr<IFileDialog> dialog;
+  if (save) {
+    if (FAILED(dialog.CoCreateInstance(CLSID_FileSaveDialog)))
+      throw Error(L"无法打开系统文件选择器。");
+  } else if (FAILED(dialog.CoCreateInstance(CLSID_FileOpenDialog))) {
+    throw Error(L"无法打开系统文件选择器。");
+  }
+  DWORD options = 0;
+  dialog->GetOptions(&options);
+  dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
+                     FOS_NODEREFERENCELINKS |
+                     (save ? FOS_OVERWRITEPROMPT
+                           : (folder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST)));
+  if (!folder && pattern) {
+    const COMDLG_FILTERSPEC type{label ? label : L"支持的文件", pattern};
+    dialog->SetFileTypes(1, &type);
+  }
+  if (default_name && *default_name)
+    dialog->SetFileName(default_name);
+  dialog->SetTitle(title);
+  const HRESULT result = dialog->Show(owner);
+  if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED))
+    return {};
+  if (FAILED(result))
+    throw Error(L"无法完成选择。");
+  CComPtr<IShellItem> item;
+  PWSTR raw = nullptr;
+  if (FAILED(dialog->GetResult(&item)) ||
+      FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &raw)))
+    throw Error(L"无法获取所选路径。");
+  fs::path path(raw);
+  CoTaskMemFree(raw);
+  if (save && !path.extension().empty() == false && default_name) {
+    const fs::path default_path(default_name);
+    if (!default_path.extension().empty())
+      path += default_path.extension();
+  }
+  return path;
+}
+
+std::string ReadBounded(const fs::path& path, uintmax_t limit, bool prefix) {
+  if (!CheckFile(path))
+    throw Error(L"文件不存在：\n" + path.wstring());
+  const auto size = fs::file_size(path);
+  if (!prefix && size > limit)
+    throw Error(L"文件过大：\n" + path.wstring());
+  std::string value(static_cast<size_t>((std::min)(size, limit)), '\0');
+  std::ifstream stream(path, std::ios::binary);
+  if (!stream ||
+      (value.size() &&
+       !stream.read(value.data(), static_cast<std::streamsize>(value.size()))))
+    throw Error(L"无法读取：\n" + path.wstring());
+  if (value.find('\0') != std::string::npos)
+    throw Error(L"文件含无效字符：\n" + path.wstring());
+  return value;
+}
+
+struct Config {
+  Config(const fs::path& origin, bool dict) : api(rime_get_api()) {
+    if (!api || !RIME_API_AVAILABLE(api, config_load_string) ||
+        !RIME_API_AVAILABLE(api, config_begin_list))
+      throw Error(L"当前 Rime 版本不支持方案文件检查。");
+    auto text = ReadBounded(origin, kYamlLimit, dict);
+    if (dict) {
+      auto end = text.find("\n...\n");
+      const auto crlf = text.find("\n...\r\n");
+      if (crlf != std::string::npos && (end == std::string::npos || crlf < end))
+        end = crlf;
+      if (end == std::string::npos && text.size() >= 4 &&
+          text.compare(text.size() - 4, 4, "\n...") == 0)
+        end = text.size() - 4;
+      if (end == std::string::npos)
+        throw Error(L"无法读取词典 YAML 头（缺少独立的 ... 结束行）：\n" +
+                    origin.wstring());
+      text.resize(end + 4);
+    }
+    if (!api->config_init(&value))
+      throw Error(L"无法创建 Rime 配置解析器。");
+    if (!api->config_load_string(&value, text.c_str())) {
+      api->config_close(&value);
+      throw Error(L"无法解析 YAML：\n" + origin.wstring());
+    }
+  }
+  ~Config() { api->config_close(&value); }
+  Config(const Config&) = delete;
+  Config& operator=(const Config&) = delete;
+  std::wstring Get(const char* key) {
+    const char* text = api->config_get_cstring(&value, key);
+    return text ? Wide(text) : L"";
+  }
+  std::vector<std::wstring> List(const char* key) {
+    RimeConfigIterator iterator{};
+    std::vector<std::wstring> result;
+    if (api->config_begin_list(&iterator, &value, key)) {
+      try {
+        while (api->config_next(&iterator))
+          result.push_back(Get(iterator.path));
+      } catch (...) {
+        api->config_end(&iterator);
+        throw;
+      }
+      api->config_end(&iterator);
+    }
+    return result;
+  }
+  RimeApi* api;
+  RimeConfig value{};
+};
+
+void FindDependencies(const fs::path& origin,
+                      const std::wstring& name,
+                      std::set<std::wstring, OrdinalLess>& dependencies) {
+  const bool dict = EndsWith(name, L".dict.yaml");
+  const std::wstring extension = dict ? L".dict.yaml" : L".schema.yaml";
+  Config config(origin, dict);
+  const auto id = config.Get(dict ? "name" : "schema/schema_id");
+  if (id.empty() || !SafeName(id) || !Same(id + extension, name))
+    throw Error(L"文件名必须与 YAML 中的方案 ID 或词典名一致：\n" + name);
+  const auto add = [&](const std::wstring& id, const wchar_t* suffix) {
+    if (id.empty())
+      return;
+    const auto dependency = id + suffix;
+    if (!SafeName(id) || !IsRecipe(dependency))
+      throw Error(L"依赖名不受支持：\n" + id);
+    if (!Same(dependency, name))
+      dependencies.insert(dependency);
+  };
+  for (const auto& dependency :
+       config.List(dict ? "import_tables" : "schema/dependencies"))
+    add(dependency, extension.c_str());
+  if (!dict)
+    add(config.Get("translator/dictionary"), L".dict.yaml");
+}
+
+struct Change {
+  fs::path target;
+  fs::path payload;
+  fs::path original;
+  std::string after;
+  std::string before;
+  bool applied = false;
+};
+
+void ApplyChanges(const ManagementCenterCallbacks& callbacks,
+                  StagingDir& stage,
+                  std::vector<Change>& changes,
+                  const std::function<void()>& preflight) {
+  if (!callbacks.run_maintenance)
+    throw Error(L"此入口没有部署和维护功能。");
+  const auto operation = [&]() -> int {
+    if (preflight)
+      preflight();
+    for (const auto& change : changes) {
+      const bool present = CheckFile(change.target);
+      if (present != !change.before.empty() ||
+          (present && Sha256(change.target) != change.before))
+        throw Error(L"确认后目标文件发生变化，未继续操作：\n" +
+                    change.target.wstring());
+      if (present) {
+        CopyBytes(change.target, change.original);
+        if (Sha256(change.original) != change.before)
+          throw Error(L"无法保存操作前文件：\n" + change.target.wstring());
+      }
+    }
+    for (auto& change : changes) {
+      const bool present = CheckFile(change.target);
+      if (present != !change.before.empty() ||
+          (present && Sha256(change.target) != change.before))
+        throw Error(L"确认后目标文件发生变化，未继续操作：\n" +
+                    change.target.wstring());
+      change.applied = true;
+      if (!MoveFileExW(change.payload.c_str(), change.target.c_str(),
+                       MOVEFILE_WRITE_THROUGH |
+                           (present ? MOVEFILE_REPLACE_EXISTING : 0)))
+        throw Error(L"无法安全写入：\n" + change.target.wstring());
+    }
+    return 0;
+  };
+  const auto rollback = [&]() {
+    bool failed = false;
+    for (auto it = changes.rbegin(); it != changes.rend(); ++it) {
+      auto& change = *it;
+      if (!change.applied)
+        continue;
+      try {
+        const bool present = CheckFile(change.target);
+        const auto current = present ? Sha256(change.target) : std::string{};
+        if (current == change.before) {
+          change.applied = false;
+          continue;
+        }
+        if (present && current != change.after)
+          throw Error(L"目标已被其他程序修改。");
+        if (change.before.empty()) {
+          if (present && !DeleteFileW(change.target.c_str()))
+            throw Error(L"无法移除新增文件。");
+        } else {
+          if (Sha256(change.original) != change.before ||
+              !MoveFileExW(change.original.c_str(), change.target.c_str(),
+                           MOVEFILE_WRITE_THROUGH |
+                               (present ? MOVEFILE_REPLACE_EXISTING : 0)))
+            throw Error(L"无法恢复原始文件。");
+        }
+        change.applied = false;
+      } catch (...) {
+        failed = true;
+      }
+    }
+    stage.keep = failed;
+    if (failed)
+      throw std::runtime_error("EndfieldIME management rollback failed");
+  };
+  try {
+    if (callbacks.run_maintenance(operation, rollback) != 0) {
+      if (stage.keep)
+        throw Error(L"部分文件无法回滚。请保留恢复目录：\n" +
+                    stage.path.wstring());
+      throw Error(L"写入或部署失败，已尝试回滚。");
+    }
+  } catch (...) {
+    if (stage.keep)
+      throw Error(L"部分文件无法回滚。请保留恢复目录：\n" +
+                  stage.path.wstring());
+    throw;
+  }
+}
+
+std::wstring Summary(const std::set<std::wstring, OrdinalLess>& names) {
+  std::wstring message;
+  size_t shown = 0;
+  for (const auto& name : names) {
+    if (shown++ == 12) {
+      message += L"\n……共 " + std::to_wstring(names.size()) + L" 项";
+      break;
+    }
+    message += L"\n" + name;
+  }
+  return message;
+}
+
+void CheckDependencies(
+    const ManagementCenterCallbacks& callbacks,
+    const std::set<std::wstring, OrdinalLess>& staged,
+    const std::set<std::wstring, OrdinalLess>& dependencies) {
+  std::set<std::wstring, OrdinalLess> missing;
+  for (const auto& name : dependencies) {
+    if (staged.count(name) || CheckFile(callbacks.user_data_dir / name) ||
+        (!callbacks.shared_data_dir.empty() &&
+         CheckFile(callbacks.shared_data_dir / name)))
+      continue;
+    missing.insert(name);
+  }
+  if (!missing.empty())
+    throw Error(L"缺少下列方案或词典依赖，现有设置未修改：" + Summary(missing));
+}
+
+void ImportRecipesImpl(const ManagementCenterCallbacks& callbacks,
+                       HWND owner,
+                       bool folder,
+                       std::wstring* status) {
+  std::wstring ignored;
+  const auto source =
+      PickPath(owner,
+               folder ? L"选择包含方案和配套词典的文件夹"
+                      : L"选择一个 .schema.yaml 或 .dict.yaml 文件",
+               folder, folder ? nullptr : L"*.schema.yaml;*.dict.yaml",
+               L"方案和词典 YAML", nullptr, false);
+  if (source.empty()) {
+    if (status)
+      *status = L"已取消导入。";
+    return;
+  }
+  const fs::path root = folder ? source : source.parent_path();
+  const auto single = source.filename().native();
+  if (!folder && (!IsRecipe(single) || !CheckFile(source)))
+    throw Error(L"请选择普通的方案或词典 YAML。");
+  auto selected =
+      folder ? Enumerate(root, IsRecipe) : std::vector<FileEntry>{{single, {}, 0}};
+  if (selected.empty())
+    throw Error(L"所选位置没有可导入的方案或词典 YAML。");
+  CheckDirectory(callbacks.user_data_dir);
+  StagingDir stage(callbacks.user_data_dir, L"endfield-transaction-");
+  std::vector<Change> changes;
+  std::set<std::wstring, OrdinalLess> staged, dependencies, conflicts,
+      installed;
+  for (const auto& entry : selected) {
+    const auto payload =
+        stage.path / (std::to_wstring(changes.size()) + L".new");
+    const auto target = callbacks.user_data_dir / entry.name;
+    const bool user_exists = CheckFile(target);
+    const auto shared = callbacks.shared_data_dir / entry.name;
+    const bool shared_exists =
+        !callbacks.shared_data_dir.empty() && CheckFile(shared);
+    if (user_exists || shared_exists) {
+      if (Sha256(root / entry.name) != Sha256(user_exists ? target : shared))
+        conflicts.insert(entry.name);
+      else
+        installed.insert(entry.name);
+      continue;
+    }
+    CopyBytes(root / entry.name, payload);
+    FindDependencies(payload, entry.name, dependencies);
+    staged.insert(entry.name);
+    changes.push_back({target, payload, {}, Sha256(payload), {}});
+  }
+  if (!conflicts.empty())
+    throw Error(L"同名文件内容不同，本次没有导入任何文件：" +
+                Summary(conflicts));
+  const auto preflight = [&] {
+    CheckDependencies(callbacks, staged, dependencies);
+    for (const auto& name : staged) {
+      if (!callbacks.shared_data_dir.empty() &&
+          CheckFile(callbacks.shared_data_dir / name))
+        throw Error(L"共享目录出现同名文件，未继续导入：\n" + name);
+    }
+  };
+  preflight();
+  if (changes.empty())
+    throw Error(L"所选文件已存在且内容相同，无需导入。");
+  std::wstring text =
+      L"只导入以下新文件，不覆盖已有设置、不改变默认方案：" + Summary(staged);
+  if (!installed.empty())
+    text += L"\n\n以下文件已安装，将保留：" + Summary(installed);
+  text +=
+      L"\n\n已检查常见的方案和词典依赖。脚本、插件和其他资源不随此入口安装。只"
+      L"导入你信任的方案。";
+  if (MessageBoxW(owner, text.c_str(), L"确认导入方案",
+                  MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) {
+    if (status)
+      *status = L"已取消导入。";
+    return;
+  }
+  ApplyChanges(callbacks, stage, changes, preflight);
+  if (status) {
+    *status = L"已导入并部署 " + std::to_wstring(staged.size()) + L" 个文件。";
+  }
+}
+
+std::vector<FileEntry> ReadManifest(const fs::path& path) {
+  if (!Same(path.filename().native(), kManifest))
+    throw Error(L"请选择 Endfield-backup.tsv。");
+  const auto text = ReadBounded(path, kYamlLimit, false);
+  size_t begin = text.find('\n');
+  if (begin == std::string::npos || text.substr(0, begin) != kVersion)
+    throw Error(L"备份清单版本不受支持。");
+  ++begin;
+  std::vector<FileEntry> entries;
+  std::set<std::wstring, OrdinalLess> names;
+  while (begin < text.size()) {
+    const size_t end = text.find('\n', begin);
+    if (end == std::string::npos || end - begin <= 65 ||
+        text[begin + 64] != '\t')
+      throw Error(L"无效的备份清单行。");
+    const std::string hash = text.substr(begin, 64);
+    const auto name = Wide(text.substr(begin + 65, end - begin - 65));
+    if (hash.find_first_not_of("0123456789abcdef") != std::string::npos ||
+        !IsBackupName(name) || !names.insert(name).second)
+      throw Error(L"备份清单含不支持的路径、重复文件名或校验和。");
+    entries.push_back({name, hash, 0});
+    if (entries.size() > kMaxFiles)
+      throw Error(L"备份清单文件过多。");
+    begin = end + 1;
+  }
+  return entries;
+}
+
+struct FileSnapshot {
+  fs::path path;
+  bool existed = false;
+  std::vector<char> data;
+
+  void Capture(const fs::path& target) {
+    path = target;
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+      return;
+    existed = true;
+    data.assign(std::istreambuf_iterator<char>(in),
+                std::istreambuf_iterator<char>());
+  }
+
+  bool Restore() const {
+    if (!existed)
+      return !CheckFile(path) || DeleteFileW(path.c_str());
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out)
+      return false;
+    out.write(data.data(), static_cast<std::streamsize>(data.size()));
+    out.close();
+    return !!out;
+  }
+};
+
+class SwitcherSettings {
+ public:
+  SwitcherSettings() {
+    api_ = reinterpret_cast<RimeLeversApi*>(
+        rime_get_api()->find_module("levers")->get_api());
+    if (!api_)
+      throw Error(L"当前 Rime 版本不支持方案设置。");
+    settings_ = api_->switcher_settings_init();
+    if (!settings_)
+      throw Error(L"无法加载输入方案设置。");
+    if (!api_->load_settings(reinterpret_cast<RimeCustomSettings*>(settings_))) {
+      api_->custom_settings_destroy(reinterpret_cast<RimeCustomSettings*>(settings_));
+      settings_ = nullptr;
+      throw Error(L"无法读取输入方案设置。");
+    }
+  }
+  ~SwitcherSettings() {
+    if (settings_)
+      api_->custom_settings_destroy(
+          reinterpret_cast<RimeCustomSettings*>(settings_));
+  }
+  SwitcherSettings(const SwitcherSettings&) = delete;
+  SwitcherSettings& operator=(const SwitcherSettings&) = delete;
+  RimeLeversApi* api() const { return api_; }
+  RimeSwitcherSettings* get() const { return settings_; }
+
+ private:
+  RimeLeversApi* api_ = nullptr;
+  RimeSwitcherSettings* settings_ = nullptr;
+};
+
+class SchemaList {
+ public:
+  explicit SchemaList(RimeLeversApi* api) : api_(api) {}
+  ~SchemaList() { Reset(); }
+  SchemaList(const SchemaList&) = delete;
+  SchemaList& operator=(const SchemaList&) = delete;
+  bool Load(RimeSwitcherSettings* settings, bool selected) {
+    Reset();
+    const bool ok = selected ? api_->get_selected_schema_list(settings, &list_)
+                             : api_->get_available_schema_list(settings, &list_);
+    loaded_ = ok;
+    return ok;
+  }
+  void Reset() {
+    if (loaded_)
+      api_->schema_list_destroy(&list_);
+    list_ = {};
+    loaded_ = false;
+  }
+  RimeSchemaList* get() { return &list_; }
+
+ private:
+  RimeLeversApi* api_;
+  RimeSchemaList list_{};
+  bool loaded_ = false;
+};
+
+
+
+int RunExclusive(const ManagementCenterCallbacks& callbacks,
+                 const std::function<int()>& operation) {
+  if (callbacks.run_exclusive)
+    return callbacks.run_exclusive(operation);
+  if (callbacks.run_maintenance)
+    return callbacks.run_maintenance(operation, [] {});
+  return 1;
+}
+
+bool SetError(std::wstring* error, const std::wstring& message) {
+  if (error)
+    *error = message;
+  return false;
+}
+
+template <typename F>
+bool Guard(std::wstring* error, F&& function) {
+  try {
+    return function();
+  } catch (const Error& failure) {
+    if (error)
+      *error = failure.what();
+  } catch (const fs::filesystem_error& failure) {
+    if (error)
+      *error = L"文件操作失败：\n" + failure.path1().wstring();
+  } catch (const std::exception&) {
+    if (error)
+      *error = L"操作失败，没有报告成功。";
+  } catch (...) {
+    if (error)
+      *error = L"操作失败，没有报告成功。";
+  }
+  return false;
+}
+
+}  // namespace
+
+bool LoadSchemas(std::vector<SchemaItem>* result, std::wstring* error) {
+  if (!result)
+    return SetError(error, L"没有可用的结果缓冲区。");
+  result->clear();
+  return Guard(error, [&] {
+    SwitcherSettings settings;
+    SchemaList available(settings.api());
+    SchemaList selected(settings.api());
+    if (!available.Load(settings.get(), false) ||
+        !selected.Load(settings.get(), true))
+      throw Error(L"无法枚举输入方案。");
+    std::set<std::string> selected_ids;
+    for (size_t i = 0; i < selected.get()->size; ++i) {
+      if (const char* id = selected.get()->list[i].schema_id)
+        selected_ids.insert(id);
+    }
+    const auto append = [&](size_t index) {
+      RimeSchemaListItem& item = available.get()->list[index];
+      auto* info = reinterpret_cast<RimeSchemaInfo*>(item.reserved);
+      if (!info)
+        return;
+      SchemaItem schema;
+      if (const char* id = settings.api()->get_schema_id(info))
+        schema.id = id;
+      if (schema.id.empty())
+        return;
+      if (const char* name = settings.api()->get_schema_name(info))
+        schema.name = Wide(name);
+      if (const char* author = settings.api()->get_schema_author(info))
+        schema.author = Wide(author);
+      if (const char* description =
+              settings.api()->get_schema_description(info))
+        schema.description = Wide(description);
+      if (schema.name.empty())
+        schema.name = Wide(item.name ? item.name : schema.id);
+      schema.selected = selected_ids.count(schema.id) != 0;
+      result->push_back(std::move(schema));
+    };
+    for (size_t i = 0; i < available.get()->size; ++i) {
+      const char* id = available.get()->list[i].schema_id;
+      if (id && selected_ids.count(id))
+        append(i);
+    }
+    for (size_t i = 0; i < available.get()->size; ++i) {
+      const char* id = available.get()->list[i].schema_id;
+      if (!id || !selected_ids.count(id))
+        append(i);
+    }
+    std::sort(result->begin(), result->end(),
+              [](const SchemaItem& a, const SchemaItem& b) {
+                if (a.selected != b.selected)
+                  return a.selected;
+                return a.name < b.name;
+              });
+    return true;
+  });
+}
+
+bool ApplySchemas(const ManagementCenterCallbacks& callbacks,
+                  const std::vector<std::string>& selected,
+                  std::wstring* error) {
+  if (selected.empty())
+    return SetError(error, L"至少需要保留一个输入方案。");
+  if (!callbacks.run_maintenance)
+    return SetError(error, L"此入口没有部署和维护功能。");
+  return Guard(error, [&] {
+    FileSnapshot original;
+    original.Capture(callbacks.user_data_dir / L"default.custom.yaml");
+    const auto operation = [&]() -> int {
+      SwitcherSettings settings;
+      std::vector<const char*> ids;
+      ids.reserve(selected.size());
+      for (const auto& id : selected)
+        ids.push_back(id.c_str());
+      if (!settings.api()->select_schemas(settings.get(), ids.data(),
+                                          static_cast<int>(ids.size())))
+        return 1;
+      return settings.api()->save_settings(
+          reinterpret_cast<RimeCustomSettings*>(settings.get())) ? 0 : 1;
+    };
+    const auto rollback = [&]() {
+      if (!original.Restore())
+        throw std::runtime_error("could not restore schema selection");
+    };
+    if (callbacks.run_maintenance(operation, rollback) != 0)
+      throw Error(L"方案未能应用，已尝试恢复原选择。");
+    return true;
+  });
+}
+
+
+bool LoadDictionaries(std::vector<DictionaryItem>* result,
+                      std::wstring* snapshot_dir,
+                      std::wstring* error) {
+  if (!result)
+    return SetError(error, L"没有可用的结果缓冲区。");
+  result->clear();
+  return Guard(error, [&] {
+    auto* api = reinterpret_cast<RimeLeversApi*>(
+        rime_get_api()->find_module("levers")->get_api());
+    if (!api)
+      throw Error(L"当前 Rime 版本不支持用户词典管理。");
+    RimeUserDictIterator iterator{};
+    if (!api->user_dict_iterator_init(&iterator))
+      throw Error(L"无法枚举用户词典。");
+    while (const char* name = api->next_user_dict(&iterator))
+      result->push_back({u8tow(name)});
+    api->user_dict_iterator_destroy(&iterator);
+    if (snapshot_dir) {
+      char dir[32767] = {};
+      rime_get_api()->get_user_data_sync_dir(dir, _countof(dir));
+      *snapshot_dir = u8tow(dir);
+    }
+    return true;
+  });
+}
+
+bool BackupDictionary(const ManagementCenterCallbacks& callbacks,
+                      const std::wstring& name,
+                      std::wstring* snapshot_path,
+                      std::wstring* error) {
+  return Guard(error, [&] {
+    auto* api = reinterpret_cast<RimeLeversApi*>(
+        rime_get_api()->find_module("levers")->get_api());
+    if (!api)
+      throw Error(L"当前 Rime 版本不支持用户词典管理。");
+    auto* rime = rime_get_api();
+    const auto id = Utf8(name);
+    fs::path folder;
+    const int result = RunExclusive(callbacks, [&] {
+      if (RIME_API_AVAILABLE(rime, run_task) && !rime->run_task("installation_update"))
+        return 1;
+      char utf8_dir[32767] = {};
+      rime->get_user_data_sync_dir(utf8_dir, _countof(utf8_dir));
+      if (!utf8_dir[0])
+        throw Error(L"无法确定词典快照目录。");
+      folder = fs::path(u8tow(utf8_dir));
+      fs::create_directories(folder);
+      return api->backup_user_dict(id.c_str()) ? 0 : 1;
+    });
+    if (result != 0)
+      throw Error(L"无法备份用户词典：" + name);
+    const fs::path snapshot = folder / (name + L".userdb.txt");
+    if (!CheckFile(snapshot))
+      throw Error(L"词典快照未生成：" + snapshot.wstring());
+    if (snapshot_path)
+      *snapshot_path = snapshot.wstring();
+    return true;
+  });
+}
+
+bool RestoreDictionary(const ManagementCenterCallbacks& callbacks,
+                       const std::wstring& snapshot_path,
+                       std::wstring* error) {
+  return Guard(error, [&] {
+    auto* api = reinterpret_cast<RimeLeversApi*>(
+        rime_get_api()->find_module("levers")->get_api());
+    if (!api)
+      throw Error(L"当前 Rime 版本不支持用户词典管理。");
+    const fs::path path(snapshot_path);
+    if (!CheckFile(path))
+      throw Error(L"所选快照不存在。");
+    const std::string utf8 = Utf8(path.wstring());
+    const int result = RunExclusive(callbacks, [&] {
+      return api->restore_user_dict(utf8.c_str()) ? 0 : 1;
+    });
+    if (result != 0)
+      throw Error(L"无法恢复用户词典快照。");
+    return true;
+  });
+}
+
+bool ExportDictionary(const ManagementCenterCallbacks& callbacks,
+                      const std::wstring& name,
+                      const fs::path& text_file,
+                      int* count,
+                      std::wstring* error) {
+  return Guard(error, [&] {
+    auto* api = reinterpret_cast<RimeLeversApi*>(
+        rime_get_api()->find_module("levers")->get_api());
+    if (!api)
+      throw Error(L"当前 Rime 版本不支持用户词典管理。");
+    const std::string id = Utf8(name);
+    const std::string path = Utf8(text_file.wstring());
+    int exported = -1;
+    const int result = RunExclusive(callbacks, [&] {
+      exported = api->export_user_dict(id.c_str(), path.c_str());
+      return exported >= 0 ? 0 : 1;
+    });
+    if (result != 0 || exported < 0)
+      throw Error(L"无法导出用户词典。");
+    if (!CheckFile(text_file))
+      throw Error(L"导出文件未生成。");
+    if (count)
+      *count = exported;
+    return true;
+  });
+}
+
+bool ImportDictionary(const ManagementCenterCallbacks& callbacks,
+                      const std::wstring& name,
+                      const fs::path& text_file,
+                      int* count,
+                      std::wstring* error) {
+  return Guard(error, [&] {
+    auto* api = reinterpret_cast<RimeLeversApi*>(
+        rime_get_api()->find_module("levers")->get_api());
+    if (!api)
+      throw Error(L"当前 Rime 版本不支持用户词典管理。");
+    if (!CheckFile(text_file))
+      throw Error(L"所选词条文件不存在。");
+    const std::string id = Utf8(name);
+    const std::string path = Utf8(text_file.wstring());
+    int imported = -1;
+    const int result = RunExclusive(callbacks, [&] {
+      imported = api->import_user_dict(id.c_str(), path.c_str());
+      return imported >= 0 ? 0 : 1;
+    });
+    if (result != 0 || imported < 0)
+      throw Error(L"无法导入用户词典。");
+    if (count)
+      *count = imported;
+    return true;
+  });
+}
+
+bool ListBackupFiles(const ManagementCenterCallbacks& callbacks,
+                     std::vector<BackupFileItem>* result,
+                     std::wstring* error) {
+  if (!result)
+    return SetError(error, L"没有可用的结果缓冲区。");
+  result->clear();
+  return Guard(error, [&] {
+    for (const auto& entry : Enumerate(callbacks.user_data_dir, IsBackupName))
+      result->push_back({entry.name, entry.size});
+    return true;
+  });
+}
+
+bool CreateBackup(const ManagementCenterCallbacks& callbacks,
+                  const std::vector<std::wstring>& names,
+                  const fs::path& parent,
+                  fs::path* created,
+                  std::wstring* error) {
+  if (names.empty())
+    return SetError(error, L"请至少选择一个文件。");
+  return Guard(error, [&] {
+    CheckDirectory(parent);
+    for (auto at = parent; !at.empty(); at = at.parent_path()) {
+      if (Same(at.native(), callbacks.user_data_dir.native()))
+        throw Error(L"请将备份存放到 Rime 用户目录之外。");
+      if (at == at.root_path())
+        break;
+    }
+    std::set<std::wstring, OrdinalLess> wanted;
+    for (const auto& name : names) {
+      if (!IsBackupName(name))
+        throw Error(L"不支持备份此文件：\n" + name);
+      if (!wanted.insert(name).second)
+        throw Error(L"备份列表包含重复文件。");
+      if (!CheckFile(callbacks.user_data_dir / name))
+        throw Error(L"文件已不存在，请刷新列表：\n" + name);
+    }
+    StagingDir stage(parent, L"endfield-backup-staging-");
+    std::ofstream manifest(stage.path / kManifest, std::ios::binary);
+    if (!manifest)
+      throw Error(L"无法写入备份清单。");
+    manifest << kVersion << '\n';
+    for (const auto& name : names) {
+      const auto target = stage.path / name;
+      CopyBytes(callbacks.user_data_dir / name, target);
+      manifest << Sha256(target) << '\t' << Utf8(name) << '\n';
+    }
+    manifest.close();
+    if (!manifest)
+      throw Error(L"备份清单写入失败。");
+    const auto final_dir = parent / (L"Endfield-backup-" + UniqueName());
+    if (!MoveFileExW(stage.path.c_str(), final_dir.c_str(),
+                     MOVEFILE_WRITE_THROUGH))
+      throw Error(L"无法发布备份目录。现有备份未修改。");
+    if (created)
+      *created = final_dir;
+    return true;
+  });
+}
+
+bool ReadBackupManifest(const fs::path& manifest,
+                        std::vector<BackupManifestItem>* result,
+                        std::wstring* error) {
+  if (!result)
+    return SetError(error, L"没有可用的结果缓冲区。");
+  result->clear();
+  return Guard(error, [&] {
+    for (const auto& entry : ReadManifest(manifest))
+      result->push_back({entry.name, 0, entry.checksum});
+    return true;
+  });
+}
+
+bool RestoreBackup(const ManagementCenterCallbacks& callbacks,
+                   HWND owner,
+                   const fs::path& manifest,
+                   const std::vector<std::wstring>& names,
+                   std::wstring* status,
+                   std::wstring* error) {
+  if (names.empty())
+    return SetError(error, L"请至少选择一个文件。");
+  return Guard(error, [&] {
+    const auto all = ReadManifest(manifest);
+    std::set<std::wstring, OrdinalLess> wanted(names.begin(), names.end());
+    std::vector<FileEntry> entries;
+    for (const auto& entry : all) {
+      if (wanted.count(entry.name))
+        entries.push_back(entry);
+    }
+    if (entries.size() != wanted.size())
+      throw Error(L"清单中缺少所选文件。");
+    StagingDir stage(callbacks.user_data_dir, L"endfield-transaction-");
+    std::vector<Change> changes;
+    std::set<std::wstring, OrdinalLess> conflicts;
+    for (const auto& entry : entries) {
+      const auto stem = std::to_wstring(changes.size());
+      const auto payload = stage.path / (stem + L".new");
+      const auto original = stage.path / (L"原文件-" + entry.name);
+      const auto target = callbacks.user_data_dir / entry.name;
+      CopyBytes(manifest.parent_path() / entry.name, payload);
+      if (Sha256(payload) != entry.checksum)
+        throw Error(L"校验失败，原有设置未修改：\n" + entry.name);
+      std::string before;
+      if (CheckFile(target)) {
+        before = Sha256(target);
+        if (before == entry.checksum) {
+          if (!DeleteFileW(payload.c_str()))
+            throw Error(L"无法清理已存在的暂存文件。");
+          continue;
+        }
+        conflicts.insert(entry.name);
+      }
+      changes.push_back(
+          {target, payload, original, entry.checksum, std::move(before)});
+    }
+    if (!conflicts.empty()) {
+      const auto text = L"这些文件与现有设置不同：" + Summary(conflicts) +
+                        L"\n\n是：替换所列文件。\n否：保留现有设置，仅恢复缺少的"
+                        L"文件。\n取消：退出恢复。";
+      const int answer =
+          MessageBoxW(owner, text.c_str(), L"处理同名配置文件",
+                      MB_YESNOCANCEL | MB_DEFBUTTON2 | MB_ICONWARNING);
+      if (answer == IDNO) {
+        changes.erase(std::remove_if(changes.begin(), changes.end(),
+                                     [](const Change& entry) {
+                                       return !entry.before.empty();
+                                     }),
+                      changes.end());
+      } else if (answer != IDYES) {
+        throw Error(L"已取消恢复。");
+      }
+    }
+    if (changes.empty())
+      throw Error(L"无需恢复，现有文件已保留。");
+    std::set<std::wstring, OrdinalLess> staged, dependencies;
+    for (const auto& change : changes) {
+      const auto name = change.target.filename().native();
+      staged.insert(name);
+      if (IsRecipe(name)) {
+        FindDependencies(change.payload, name, dependencies);
+      } else if (fs::file_size(change.payload) != 0) {
+        Config config(change.payload, false);
+      }
+    }
+    const auto preflight = [&] {
+      CheckDependencies(callbacks, staged, dependencies);
+    };
+    preflight();
+    const auto prompt =
+        L"恢复并部署 " + std::to_wstring(changes.size()) +
+        L" 个配置文件？输入服务会短暂进入维护模式。只恢复你信任的备份。";
+    if (MessageBoxW(owner, prompt.c_str(), L"确认恢复",
+                    MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES)
+      throw Error(L"已取消恢复。");
+    ApplyChanges(callbacks, stage, changes, preflight);
+    if (status) {
+      *status = L"已恢复并部署 " + std::to_wstring(changes.size()) +
+                L" 个配置文件；备份与用户词库未修改。";
+    }
+    return true;
+  });
+}
+
+bool ImportRecipes(const ManagementCenterCallbacks& callbacks,
+                   HWND owner,
+                   bool folder,
+                   std::wstring* status,
+                   std::wstring* error) {
+  return Guard(error, [&] {
+    ImportRecipesImpl(callbacks, owner, folder, status);
+    return true;
+  });
+}
+
+bool ApplyAppearance(const ManagementCenterCallbacks& callbacks,
+                     const EndfieldAppearance& appearance,
+                     const std::string& light_scheme,
+                     const std::string& dark_scheme,
+                     std::wstring* error) {
+  if (!callbacks.run_maintenance)
+    return SetError(error, L"此入口没有部署和维护功能。");
+  return Guard(error, [&] {
+    FileSnapshot appearance_file, settings_file;
+    appearance_file.Capture(callbacks.user_data_dir / kAppearanceFile);
+    settings_file.Capture(callbacks.user_data_dir / L"weasel.custom.yaml");
+    const auto operation = [&]() -> int {
+      try {
+        UIStyleSettings settings;
+        auto* api = reinterpret_cast<RimeLeversApi*>(
+            rime_get_api()->find_module("levers")->get_api());
+        if (!api || !api->load_settings(settings.settings()))
+          return 1;
+        const auto original_scheme = settings.GetActiveColorScheme();
+        const bool light_changed = !light_scheme.empty() && light_scheme != original_scheme;
+        const bool dark_changed = !dark_scheme.empty() && dark_scheme != settings.GetDarkColorScheme();
+        if (light_changed)
+          settings.SelectColorScheme(light_scheme);
+        if (dark_changed &&
+            !api->customize_string(settings.settings(), "style/color_scheme_dark",
+                                   dark_scheme.c_str()))
+          return 1;
+        if (!settings.ApplyColorPatches({}, original_scheme))
+          return 1;
+        if ((light_changed || dark_changed) && !api->save_settings(settings.settings()))
+          return 1;
+        if (!weasel::SaveEndfieldAppearance(appearance))
+          return 1;
+        return 0;
+      } catch (...) {
+        return 1;
+      }
+    };
+    const auto rollback = [&]() {
+      const bool appearance_restored = appearance_file.Restore();
+      const bool settings_restored = settings_file.Restore();
+      if (!appearance_restored || !settings_restored)
+        throw std::runtime_error("could not restore appearance files");
+    };
+    if (callbacks.run_maintenance(operation, rollback) != 0)
+      throw Error(L"外观未能保存，已尝试恢复原配置。");
+    return true;
+  });
+}
+
+std::filesystem::path PickFolder(HWND owner,
+                                 const wchar_t* title,
+                                 std::wstring* error) {
+  try {
+    return PickPath(owner, title, true, nullptr, nullptr, nullptr, false);
+  } catch (const Error& failure) {
+    if (error)
+      *error = failure.what();
+    return {};
+  }
+}
+
+std::filesystem::path PickOpenFile(HWND owner,
+                                   const wchar_t* title,
+                                   const wchar_t* pattern,
+                                   const wchar_t* label,
+                                   std::wstring* error) {
+  try {
+    return PickPath(owner, title, false, pattern, label, nullptr, false);
+  } catch (const Error& failure) {
+    if (error)
+      *error = failure.what();
+    return {};
+  }
+}
+
+std::filesystem::path PickSaveFile(HWND owner,
+                                   const wchar_t* title,
+                                   const wchar_t* pattern,
+                                   const wchar_t* label,
+                                   const wchar_t* default_name,
+                                   std::wstring* error) {
+  try {
+    return PickPath(owner, title, false, pattern, label, default_name, true);
+  } catch (const Error& failure) {
+    if (error)
+      *error = failure.what();
+    return {};
+  }
+}
+
+const wchar_t* SairaLicenseText() {
+  static std::wstring text;
+  if (text.empty()) {
+    HRSRC resource = FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_SAIRA_LICENSE),
+                                   RT_RCDATA);
+    if (resource) {
+      HGLOBAL loaded = LoadResource(nullptr, resource);
+      const DWORD size = SizeofResource(nullptr, resource);
+      const char* data = loaded ? static_cast<const char*>(LockResource(loaded))
+                                : nullptr;
+      if (data && size) {
+        const int wide_size = MultiByteToWideChar(CP_UTF8, 0, data, size, nullptr, 0);
+        if (wide_size > 0) {
+          text.resize(wide_size);
+          MultiByteToWideChar(CP_UTF8, 0, data, size, text.data(), wide_size);
+        }
+      }
+    }
+    if (text.empty())
+      text = L"Saira\nCopyright 2020 The Saira Project Authors\n"
+             L"SIL Open Font License 1.1\nhttps://scripts.sil.org/OFL";
+  }
+  return text.c_str();
+}
+
+}  // namespace weasel::deployer

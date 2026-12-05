@@ -5,7 +5,7 @@
 #include "UIStyleSettings.h"
 #include "UIStyleSettingsDialog.h"
 #include "DictManagementDialog.h"
-#include "EndfieldAppearanceDialog.h"
+#include "EndfieldSettingsWindow.h"
 #include "ManagementCenter.h"
 #include <WeaselConstants.h>
 #include <WeaselIPC.h>
@@ -63,6 +63,8 @@ static void CreateFileIfNotExist(std::string filename) {
   }
 }
 Configurator::Configurator() {
+  std::error_code error;
+  std::filesystem::create_directories(WeaselUserDataPath(), error);
   CreateFileIfNotExist("default.custom.yaml");
   CreateFileIfNotExist("weasel.custom.yaml");
 }
@@ -225,51 +227,27 @@ int RunManagementTransaction(const std::function<int()>& operation,
 }
 }  // namespace
 
-int Configurator::Manage() {
+int Configurator::Manage(weasel::deployer::SettingsPage page) {
   weasel::deployer::ManagementCenterCallbacks callbacks;
   callbacks.user_data_dir = WeaselUserDataPath();
   callbacks.shared_data_dir = WeaselSharedDataPath();
   callbacks.run_maintenance = RunManagementTransaction;
-  callbacks.open_appearance = [this] { return Appearance(); };
+  callbacks.run_exclusive = [](const std::function<int()>& operation) {
+    MaintenanceScope maintenance;
+    if (!maintenance.ready())
+      return 1;
+    const int result = operation();
+    if (!maintenance.Finish())
+      return 1;
+    return result;
+  };
   callbacks.open_classic_settings = [this] { return Run(false); };
-  callbacks.open_dictionary_manager = [this] { return DictManagement(); };
-  return weasel::deployer::ShowManagementCenter(nullptr, callbacks) == -1 ? 1
+  return weasel::deployer::ShowEndfieldSettings(nullptr, callbacks, page) == -1 ? 1
                                                                           : 0;
 }
 
 int Configurator::Appearance() {
-  auto* api = GetLeversApi();
-  if (!api)
-    return 1;
-  UIStyleSettings settings;
-  if (!settings.settings() || !api->load_settings(settings.settings()))
-    return 1;
-  weasel::UIStyle light, dark;
-  if (!settings.LoadPreviewStyle(&light))
-    return 1;
-  dark = light;
-  const auto dark_scheme = settings.GetDarkColorScheme();
-  if (!dark_scheme.empty()) {
-    settings.SelectColorScheme(dark_scheme);
-    settings.LoadPreviewStyle(&dark);
-  }
-  const auto original = weasel::LoadEndfieldAppearance();
-  EndfieldAppearanceDialog dialog(light, dark, original);
-  const auto choice = dialog.DoModal(GetActiveWindow());
-  if (choice != IDOK)
-    return choice == -1 ? 1 : 0;
-  MaintenanceScope maintenance;
-  if (!maintenance.ready() ||
-      !weasel::SaveEndfieldAppearance(dialog.appearance())) {
-    MessageBoxW(GetActiveWindow(), L"无法保存外观。请等待部署完成后重试。",
-                WEASEL_PRODUCT_NAME, MB_OK | MB_ICONERROR);
-    return 1;
-  }
-  if (!maintenance.Finish()) {
-    MessageBoxW(GetActiveWindow(), L"外观已保存。请重新启动输入服务以应用。",
-                WEASEL_PRODUCT_NAME, MB_OK | MB_ICONINFORMATION);
-  }
-  return 0;
+  return Manage(weasel::deployer::SettingsPage::Appearance);
 }
 
 int Configurator::UpdateWorkspace(bool report_errors) {
@@ -308,43 +286,7 @@ int Configurator::UpdateWorkspace(bool report_errors) {
 }
 
 int Configurator::DictManagement() {
-  HANDLE hMutex = CreateMutex(NULL, TRUE, WEASEL_DEPLOYER_MUTEX);
-  if (!hMutex) {
-    LOG(ERROR) << "Error creating EndfieldIMEDeployerMutex.";
-    return 1;
-  }
-  if (GetLastError() == ERROR_ALREADY_EXISTS) {
-    LOG(WARNING) << "another deployer process is running; aborting operation.";
-    CloseHandle(hMutex);
-    // MessageBox(NULL, L"正在執行另一項部署任務，請稍候再試。", L"【小狼毫】",
-    // MB_OK | MB_ICONINFORMATION);
-    MSG_BY_IDS(IDS_STR_DEPLOYING_WAIT, IDS_STR_WEASEL,
-               MB_OK | MB_ICONINFORMATION);
-    return 1;
-  }
-
-  weasel::Client client;
-  if (client.Connect()) {
-    LOG(INFO) << "Turning WeaselServer into maintenance mode.";
-    client.StartMaintenance();
-  }
-
-  {
-    RimeApi* rime = rime_get_api();
-    if (RIME_API_AVAILABLE(rime, run_task)) {
-      rime->run_task("installation_update");  // setup user data sync dir
-    }
-    DictManagementDialog dlg;
-    dlg.DoModal();
-  }
-
-  CloseHandle(hMutex);  // should be closed before resuming service.
-
-  if (client.Connect()) {
-    LOG(INFO) << "Resuming service.";
-    client.EndMaintenance();
-  }
-  return 0;
+  return Manage(weasel::deployer::SettingsPage::Dictionary);
 }
 
 int Configurator::DictManagement(const std::vector<std::wstring>& args) {

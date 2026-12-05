@@ -298,8 +298,12 @@ struct UIStyle {
 
   // Optional Endfield appearance extension, delivered by the independent
   // appearance IPC action so the legacy style archive layout stays unchanged.
+  // 0 off / 1 light / 2 full; never part of the Boost archive.
+  // Deliberately outside operator!=: the overlay never builds DirectWrite
+  // resources, and the panel repaints unconditionally on a style refresh.
   int endfield_theme;
   bool endfield_contours;
+  int endfield_motion;
 
   UIStyle()
       : font_face(),
@@ -373,7 +377,8 @@ struct UIStyle {
         linespacing(0),
         client_caps(0),
         endfield_theme(0),
-        endfield_contours(false) {}
+        endfield_contours(false),
+        endfield_motion(2) {}
   bool operator!=(const UIStyle& st) {
     return (
         align_type != st.align_type || antialias_mode != st.antialias_mode ||

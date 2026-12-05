@@ -2,6 +2,7 @@
 
 #include <string>
 #include <vector>
+#include "ManagementCenter.h"
 
 class UIStyleSettings;
 
@@ -11,7 +12,8 @@ class Configurator {
 
   void Initialize();
   int Run(bool installing);
-  int Manage();
+  int Manage(weasel::deployer::SettingsPage page =
+                 weasel::deployer::SettingsPage::Appearance);
   int Appearance();
   int UpdateWorkspace(bool report_errors = false);
   int DictManagement();

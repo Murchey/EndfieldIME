@@ -133,7 +133,7 @@ static int Run(int argc, wchar_t* argv[]) {
   configurator.Initialize();
 
   if (args.empty()) {
-    return configurator.Run(false);
+    return configurator.Manage();
   }
 
   if (args.size() == 1 && IsOption(args.front(), L"/manage"))

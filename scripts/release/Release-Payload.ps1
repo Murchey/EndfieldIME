@@ -9,7 +9,7 @@ function Assert-InstallerListing {
   })
   foreach ($payload in @('endfieldime.dll', 'endfieldimex64.dll', 'endfieldimeARM.dll', 'endfieldimeARM64.dll', 'endfieldimeARM64X.dll',
       'WeaselSetup.exe', 'EndfieldIMEServer.exe', 'WeaselDeployer.exe', 'WeaselLanguageProfile.ps1',
-      'rime.dll', 'WinSparkle.dll', 'WinSparkle-COPYING.txt', 'rime-install.bat', 'weasel.yaml', 'essay.txt', 'TSCharacters.ocd*')) {
+      'rime.dll', 'WinSparkle.dll', 'WinSparkle-COPYING.txt', 'Saira-OFL.txt', 'rime-install.bat', 'weasel.yaml', 'essay.txt', 'TSCharacters.ocd*')) {
     if (-not ($paths | Where-Object { ($_ -split '\\')[-1] -like $payload })) {
       throw "The installer is missing '$payload'."
     }

@@ -1,0 +1,4 @@
+#include "resource.h"
+
+IDR_SAIRA_FONT RCDATA "res\\Saira.ttf"
+IDR_SAIRA_LICENSE RCDATA "res\\Saira-OFL.txt"

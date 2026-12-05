@@ -62,13 +62,13 @@ $validListing = @(
   'Path = $INSTDIR\endfieldimeARM64.dll', 'Path = $INSTDIR\endfieldimeARM64X.dll',
   'Path = $INSTDIR\WeaselSetup.exe', 'Path = $INSTDIR\EndfieldIMEServer.exe', 'Path = $INSTDIR\WeaselDeployer.exe',
   'Path = $INSTDIR\WeaselLanguageProfile.ps1', 'Path = $INSTDIR\rime.dll', 'Path = $INSTDIR\WinSparkle.dll',
-  'Path = $INSTDIR\WinSparkle-COPYING.txt',
+  'Path = $INSTDIR\WinSparkle-COPYING.txt', 'Path = $INSTDIR\Saira-OFL.txt',
   'Path = $INSTDIR\rime-install.bat', 'Path = $INSTDIR/data/weasel.yaml', 'Path = $INSTDIR/data/essay.txt',
   'Path = $INSTDIR/data/opencc/TSCharacters.ocd2'
 )
 Assert-InstallerListing $validListing
 Assert-Rejected { Assert-InstallerListing ($validListing -replace 'Type = Nsis', 'Type = 7z') } 'not an NSIS installer'
-foreach ($missing in @('endfieldimeARM64X.dll', 'EndfieldIMEServer.exe', 'WinSparkle-COPYING.txt', 'WeaselLanguageProfile.ps1', 'TSCharacters.ocd2')) {
+foreach ($missing in @('endfieldimeARM64X.dll', 'EndfieldIMEServer.exe', 'WinSparkle-COPYING.txt', 'Saira-OFL.txt', 'WeaselLanguageProfile.ps1', 'TSCharacters.ocd2')) {
   $incomplete = @($validListing | Where-Object { -not $_.EndsWith($missing) })
   Assert-Rejected { Assert-InstallerListing $incomplete } 'The installer is missing'
 }
