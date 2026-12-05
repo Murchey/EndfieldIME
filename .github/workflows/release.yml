@@ -51,7 +51,7 @@ jobs:
         run: |
           . ./scripts/release/Release-Version.ps1
           $manual = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch'
-          $tag = if ($manual) { $env:REQUEST_VERSION.Trim() } else { $env:GITHUB_REF_NAME }
+          $tag = if ($manual) { Normalize-ManualReleaseTag $env:REQUEST_VERSION } else { $env:GITHUB_REF_NAME }
           if (-not $tag) { throw 'A release version is required.' }
           $version = Get-ReleaseVersion -Tag $tag
           $title = if ($manual) { $env:REQUEST_TITLE.Trim() } else { "EndfieldIME $tag" }

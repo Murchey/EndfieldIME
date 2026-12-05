@@ -11,6 +11,18 @@ function Assert-Rejected([scriptblock]$Action, [string]$ExpectedError) {
   throw "Expected an error containing '$ExpectedError'."
 }
 
+foreach ($case in @(
+  @{ Input = 'V1.0.0'; Expected = 'v1.0.0' },
+  @{ Input = ' V1.0.0-rc.1 '; Expected = 'v1.0.0-rc.1' },
+  @{ Input = 'v1.0.0'; Expected = 'v1.0.0' },
+  @{ Input = '1.0.0'; Expected = '1.0.0' }
+)) {
+  $tag = Normalize-ManualReleaseTag $case.Input
+  if ($tag -cne $case.Expected -or (Get-ReleaseVersion $tag).ArtifactVersion -cne $case.Expected) {
+    throw "Manual release tag normalization failed for '$($case.Input)'."
+  }
+}
+
 $stable = Get-ReleaseVersion 'v12.34.56'
 if ($stable.Version -ne '12.34.56' -or $stable.ArtifactVersion -ne 'v12.34.56' -or $stable.Build -ne 0 -or $stable.Prerelease) {
   throw 'Stable tag did not resolve to the expected resource and artifact versions.'

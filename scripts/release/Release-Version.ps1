@@ -1,3 +1,13 @@
+function Normalize-ManualReleaseTag {
+  param([AllowEmptyString()][string]$Tag)
+
+  $normalized = $Tag.Trim()
+  if ($normalized.StartsWith('V', [System.StringComparison]::Ordinal)) {
+    $normalized = 'v' + $normalized.Substring(1)
+  }
+  return $normalized
+}
+
 function Get-ReleaseVersion {
   param([AllowEmptyString()][string]$Tag)
 
