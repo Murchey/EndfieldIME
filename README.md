@@ -127,7 +127,7 @@ build_release.bat -Builder xmake -Tag v1.0.0
 
 默认使用 MSBuild；安装 xmake 后可加 `-Builder xmake`。产物位于 `dist/<version>/`，包含安装包、调试符号压缩包和 SHA-256 校验清单。未指定标签时，目录名附带当前 Git 提交短哈希；xmake 构建的文件名和校验清单使用 `-xmake` 后缀。
 
-网络受限时，可用 `-GitHubProxy https://v6.gh-proxy.org` 让 Git 子模块与 Rime 下载走代理；`-BoostUrl <url>` 可指定 Boost 1.84 的 `.7z` 下载地址；`-RimeTag <tag>` 可指定 Rime 版本（默认 `1.18.0`）。`-PrebuiltWinSparkle` 复用仓库自带的 WinSparkle 二进制并校验固定提交的许可证，CI 默认仍从源码构建。
+网络受限时，可用 `-GitHubProxy https://v6.gh-proxy.org` 让 Git 子模块与 Rime 下载走代理；`-BoostUrl <url>` 可指定 Boost 1.84 的 `.7z` 下载地址；`-RimeTag <tag>` 可指定 Rime 版本（默认 `1.18.0`）。本地默认优先复用完整的 Boost、Rime、WinSparkle 和方案数据，读取本机 `env.bat` 中的路径与 SDK 设置。首次依赖不全时才进入准备流程，`-Source` 可显式重建固定版本 WinSparkle。源码、已完成的递归子模块及 NuGet 缓存在 `deps/winsparkle-*`；网络中断时脚本自动有限重试，仍失败可修复网络后重跑，从缓存接着下载。`-GitHubProxy https://v6.gh-proxy.org` 会代理 GitHub 源码与子模块请求；对低速网络，`http.lowSpeedLimit`/`http.lowSpeedTime` 已作宽容设置。`-PrebuiltWinSparkle` 可跳过该依赖的联网构建，但会使用仓库内较旧的 WinSparkle 二进制并显示警告；CI 保持从固定源码构建。
 
 如果默认 Windows SDK 为 10.0.26100，32 位 ARM 编译会失败；请设置 `set SDKVER=10.0.19041.0`（或 `10.0.22621.0`）后重试。Boost 源码建议放在短路径（如 `C:\b`）并通过 `BOOST_ROOT` 指向它，以避开 b2 的长路径限制。
 

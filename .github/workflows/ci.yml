@@ -87,15 +87,23 @@ jobs:
           ./output/7z.exe x -y -odeps deps/boost_1_84_0.7z
           ./build.bat boost arm64
 
-      - name: Cache pinned WinSparkle binaries and license
+      - name: Cache pinned WinSparkle source and build inputs
         uses: actions/cache@v4
         with:
-          path: deps/winsparkle-*
+          path: |
+            deps/winsparkle-*/
           key: ${{ runner.os }}-winsparkle-${{ hashFiles('bundled_winsparkle.patch', 'scripts/release/Prepare-WinSparkle.ps1') }}-9f43e81c1dfcdacd4e8f24a2503d332870ae6ab8
 
-      - name: Prepare pinned WinSparkle
+      - name: Prepare pinned WinSparkle from source
         shell: pwsh
-        run: .\scripts\release\Prepare-WinSparkle.ps1
+        env:
+          ENDFIELD_WINSPARKLE_PREBUILT: '0'
+          ENDFIELD_GITHUB_PROXY: ${{ vars.ENDFIELD_GITHUB_PROXY }}
+        run: .\scripts\release\Prepare-WinSparkle.ps1 -Source
+
+      - name: Verify pinned WinSparkle patch
+        shell: powershell
+        run: .\test\TestWinSparklePatch.ps1
 
       - name: Get Rime files
         shell: pwsh
@@ -116,6 +124,14 @@ jobs:
       - name: Test release scripts
         shell: powershell
         run: .\test\TestReleaseScripts.ps1
+
+      - name: Test WinSparkle preparation cache and retry
+        shell: powershell
+        run: .\test\TestWinSparklePrepare.ps1
+
+      - name: Test default local dependency reuse
+        shell: powershell
+        run: .\test\TestReleaseLocalInputs.ps1
 
       - name: Build and verify release package
         id: package

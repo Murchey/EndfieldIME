@@ -2,6 +2,8 @@
 setlocal EnableExtensions DisableDelayedExpansion
 
 if /i "%~1"=="-Help" goto run_build
+rem Load the same local dependency/toolchain settings as build.bat.
+if exist "%~dp0env.bat" call "%~dp0env.bat"
 if exist "%LOCALAPPDATA%\EndfieldIME\tools\nuget.exe" set "PATH=%LOCALAPPDATA%\EndfieldIME\tools;%PATH%"
 if defined VSCMD_VER goto run_build
 set "_VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"

@@ -5,6 +5,7 @@ param(
   [string]$RimeTag = '1.18.0',
   [switch]$Prepared,
   [switch]$PrebuiltWinSparkle,
+  [switch]$Source,
   [switch]$Help,
   [string]$GitHubProxy = $env:ENDFIELD_GITHUB_PROXY,
   [string]$BoostUrl = $env:ENDFIELD_BOOST_URL
@@ -14,12 +15,20 @@ $ErrorActionPreference = 'Stop'
 if ($Help) {
   @'
 Usage: build_release.bat [-Builder msbuild|xmake] [-Tag vX.Y.Z[-suffix]]
-                         [-RimeTag TAG] [-Prepared] [-GitHubProxy URL] [-Help]
+                         [-RimeTag TAG] [-Prepared] [-GitHubProxy URL]
+                         [-BoostUrl URL] [-PrebuiltWinSparkle|-Source] [-Help]
 Requires VS 2022 x86/x64/ARM/ARM64/ARM64EC tools, Git Bash, NuGet and NSIS.
 The batch wrapper automatically loads the VS environment. Set BOOST_ROOT to
 use an existing Boost source tree. Otherwise, the
 script prepares Boost 1.84.0, Rime dependencies and bundled schema data.
--Prepared reuses CI's Boost, Rime and data setup without downloading them.
+Local builds reuse complete existing Boost/Rime/schema inputs automatically;
+-Prepared forces reuse or fails fast if a required input is missing. -Source
+explicitly rebuilds WinSparkle from the pinned source. CI uses -Source.
+-PrebuiltWinSparkle selects the bundled older WinSparkle binaries explicitly.
+-GitHubProxy URL routes GitHub downloads through a compatible proxy.
+-Source forces WinSparkle source build; when omitted, WinSparkle is source-built
+unless -PrebuiltWinSparkle is explicitly requested.
+The WinSparkle source, submodules and NuGet packages are cached under deps.
 Artifacts: dist/<version>/
 This script never creates a tag, pushes, uploads or publishes anything.
 '@
@@ -100,9 +109,6 @@ try {
   if (-not (Test-Path -LiteralPath $nsis -PathType Leaf)) {
     $missing += 'NSIS at %ProgramFiles(x86)%/NSIS/Bin/makensis.exe'
   }
-  if (-not $Prepared -and -not (Get-Command nuget.exe -ErrorAction SilentlyContinue)) {
-    $missing += 'NuGet CLI (nuget.exe)'
-  }
   if (-not $env:VCToolsInstallDir) {
     $missing += 'Visual Studio C++ toolchain environment (VCToolsInstallDir)'
   } else {
@@ -134,8 +140,31 @@ try {
   }
   Require-File $sevenZip
 
-  if ($PrebuiltWinSparkle) { $env:ENDFIELD_WINSPARKLE_PREBUILT = '1' }
+  if ($PrebuiltWinSparkle -and $Source) { throw 'Choose either -PrebuiltWinSparkle or -Source.' }
+  $preparedInputs = @(
+    'include/rime_api.h', 'lib/rime.lib', 'lib64/rime.lib',
+    'lib/WinSparkle.lib', 'lib64/WinSparkle.lib',
+    'output/rime.dll', 'output/Win32/rime.dll',
+    'output/WinSparkle.dll', 'output/Win32/WinSparkle.dll',
+    'output/WinSparkle-COPYING.txt', 'output/rime-install.bat',
+    'plum/rime-install', 'output/bundled-data/default.yaml'
+  )
+  $reuseLocalInputs = -not $Source -and -not $PrebuiltWinSparkle -and
+    (Test-Path -LiteralPath (Join-Path $env:BOOST_ROOT 'boost/version.hpp') -PathType Leaf) -and
+    -not ($preparedInputs | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) }) -and
+    [bool](Get-ChildItem 'output/data/opencc' -Filter 'TSCharacters.ocd*' -File -ErrorAction SilentlyContinue)
+  if ($reuseLocalInputs) {
+    $Prepared = $true
+    Write-Host 'Reusing complete local Boost, Rime, WinSparkle and schema inputs; skipping dependency downloads and rebuilds.'
+  }
+  # A complete local build can reuse its existing inputs. Otherwise prepare
+  # the pinned source dependency unless prebuilt mode was explicitly requested.
+  $usePrebuiltWinSparkle = $PrebuiltWinSparkle -or (-not $Source -and $reuseLocalInputs)
+  $env:ENDFIELD_WINSPARKLE_PREBUILT = if ($usePrebuiltWinSparkle) { '1' } else { '0' }
   if (-not $Prepared) {
+    if (-not $PrebuiltWinSparkle -and -not (Get-Command nuget.exe -ErrorAction SilentlyContinue)) {
+      throw 'NuGet CLI (nuget.exe) is required to prepare WinSparkle from source.'
+    }
     & (Join-Path $PSScriptRoot 'Prepare-WinSparkle.ps1')
     if (-not (Test-Path -LiteralPath 'plum/rime-install' -PathType Leaf)) {
       Invoke-Checked 'git.exe' @('submodule', 'update', '--init', '--', 'plum')
@@ -191,16 +220,16 @@ try {
     throw 'Missing OpenCC data from the Rime build.'
   }
 
-  $source = Join-Path $repo "output/archives/EndfieldIME-$($env:PRODUCT_VERSION)-installer.exe"
+  $installerSource = Join-Path $repo "output/archives/EndfieldIME-$($env:PRODUCT_VERSION)-installer.exe"
   # Ensure the exact output expected from this invocation cannot be stale.
-  if (Test-Path -LiteralPath $source) { Remove-Item -LiteralPath $source -Force }
+  if (Test-Path -LiteralPath $installerSource) { Remove-Item -LiteralPath $installerSource -Force }
   $worker = if ($Builder -eq 'xmake') { './xbuild.bat' } else { './build.bat' }
   Write-Host "Building EndfieldIME $($release.ArtifactVersion) with $Builder (x86/x64/ARM/ARM64/ARM64X)."
   Invoke-Checked $worker @('release', 'rebuild', 'arm64', 'weasel', 'installer')
-  Require-File $source
+  Require-File $installerSource
 
   # Inspect the actual installer, not just the output folder. Never run it here.
-  $listing = & $sevenZip l -slt $source
+  $listing = & $sevenZip l -slt $installerSource
   if ($LASTEXITCODE -ne 0) { throw '7-Zip could not list the freshly built NSIS installer.' }
   . (Join-Path $PSScriptRoot 'Release-Payload.ps1')
   $bundleRoot = (Resolve-Path -LiteralPath 'output/bundled-data').Path
@@ -219,7 +248,7 @@ try {
     try { Invoke-Checked $sevenZip (@('a', '-t7z', $symbolStaging) + $pdbs) } finally { Pop-Location }
     if (-not (Test-Path -LiteralPath $symbolStaging -PathType Leaf)) { throw '7-Zip did not create the symbol archive.' }
     . (Join-Path $PSScriptRoot 'Publish-ReleaseArtifacts.ps1')
-    $published = Publish-ReleaseArtifacts -DistRoot (Join-Path $repo 'dist') -ArtifactVersion $release.ArtifactVersion -Builder $Builder -InstallerSource $source -SymbolsSource $symbolStaging
+    $published = Publish-ReleaseArtifacts -DistRoot (Join-Path $repo 'dist') -ArtifactVersion $release.ArtifactVersion -Builder $Builder -InstallerSource $installerSource -SymbolsSource $symbolStaging
   } finally {
     if (Test-Path -LiteralPath $symbolStaging -PathType Leaf) { Remove-Item -LiteralPath $symbolStaging -Force }
   }

@@ -1,3 +1,7 @@
 # Preserve the pinned upstream bytes used by schemas/SHA256SUMS.
 schemas/data/** -text
 schemas/SHA256SUMS text eol=lf
+# WinSparkle license verification uses its exact upstream Git blob.
+scripts/release/WinSparkle-COPYING.txt -text
+# Patch context must stay LF when applied to the pinned upstream source.
+bundled_winsparkle.patch text eol=lf
