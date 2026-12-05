@@ -131,10 +131,31 @@ int wmain(int argc, wchar_t** argv) {
   callbacks.user_data_dir = user_dir;
   callbacks.shared_data_dir = shared_dir;
   callbacks.run_exclusive = [](const auto& op) { return op(); };
-  callbacks.run_maintenance = [](const auto& op, const auto& rollback) {
+  // The verification host exposes only what the real deployer transaction
+  // exposes: real stages, plus optional delay/first-attempt failure so the
+  // progress window and its retry path can be observed from UI automation.
+  const bool slow_deploy = _wgetenv(L"ENDFIELD_TEST_SLOW_DEPLOY") != nullptr;
+  const bool fail_once =
+      _wgetenv(L"ENDFIELD_TEST_FAIL_DEPLOY_ONCE") != nullptr;
+  int deploy_attempts = 0;
+  callbacks.run_maintenance = [slow_deploy, fail_once, &deploy_attempts](
+                                  const auto& op, const auto& rollback) {
+    ReportDeployStage(DeployStage::Preparing);
+    if (slow_deploy) Sleep(250);
     const int result = op();
-    if (result) rollback();
-    return result;
+    if (result) {
+      rollback();
+      return result;
+    }
+    ReportDeployStage(DeployStage::Deploying);
+    if (slow_deploy) Sleep(900);
+    if (fail_once && ++deploy_attempts == 1) {
+      rollback();
+      return 1;
+    }
+    ReportDeployStage(DeployStage::Resuming);
+    if (slow_deploy) Sleep(300);
+    return 0;
   };
   if (mode.rfind(L"--migration-", 0) == 0) {
     const auto read = [](const std::filesystem::path& path) {
@@ -259,6 +280,30 @@ int wmain(int argc, wchar_t** argv) {
     std::vector<std::string> selected;
     ShowEndfieldInstallPicker(nullptr, callbacks, &selected);
     return 0;
+  }
+  if (std::wstring(argv[3]) == L"--install-skip") {
+    // Mirrors the deployer's skipped-picker path: no window exists yet, the
+    // selection is reconciled, then the workspace is deployed under the same
+    // progress window.
+    std::wstring error;
+    return RunWithDeployProgress(
+        nullptr, CurrentDeployProgressTheme(), L"正在完成安装并部署输入方案",
+        [&](DeployProgressSession& session) {
+          session.Stage(L"正在检查方案选择", 1, 4);
+          bool applied = false;
+          std::wstring status;
+          if (!ReconcileSchemaSelection(callbacks, &applied, &status, &error)) {
+            session.Fail(error.empty() ? L"无法检查输入方案。" : error);
+            return 1;
+          }
+          if (applied)
+            return 0;
+          ReportDeployStage(DeployStage::Deploying);
+          if (slow_deploy) Sleep(900);
+          ReportDeployStage(DeployStage::Resuming);
+          if (slow_deploy) Sleep(300);
+          return 0;
+        });
   }
   if (std::wstring(argv[3]) == L"--show") {
     ShowEndfieldSettings(nullptr, callbacks, SettingsPage::Appearance);

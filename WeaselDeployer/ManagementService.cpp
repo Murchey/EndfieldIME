@@ -32,6 +32,46 @@ namespace {
 
 namespace fs = std::filesystem;
 
+thread_local std::vector<std::shared_ptr<DeployStageReporter>>
+    g_deploy_stage_reporters;
+
+}  // namespace
+
+void ReportDeployStage(DeployStage stage) {
+  if (g_deploy_stage_reporters.empty())
+    return;
+  // Keep the reporter alive while calling it: a reporter may destroy its own
+  // scope indirectly through nested work.
+  const auto reporter = g_deploy_stage_reporters.back();
+  if (!reporter || !*reporter)
+    return;
+  try {
+    (*reporter)(stage);
+  } catch (...) {
+    // A progress view must never be able to abort a deployment.
+  }
+}
+
+DeployStageScope::DeployStageScope(DeployStageReporter reporter)
+    : reporter_(
+          std::make_shared<DeployStageReporter>(std::move(reporter))) {
+  g_deploy_stage_reporters.push_back(reporter_);
+}
+
+DeployStageScope::~DeployStageScope() {
+  auto& stack = g_deploy_stage_reporters;
+  for (auto it = stack.begin(); it != stack.end(); ++it) {
+    if (*it == reporter_) {
+      stack.erase(it);
+      break;
+    }
+  }
+}
+
+namespace {
+
+namespace fs = std::filesystem;
+
 constexpr wchar_t kManifest[] = L"Endfield-backup.tsv";
 constexpr char kVersion[] = "ENDFIELD-BACKUP\t1";
 constexpr size_t kMaxFiles = 1024;
@@ -966,6 +1006,7 @@ bool ApplySchemas(const ManagementCenterCallbacks& callbacks,
     FileSnapshot original;
     original.Capture(callbacks.user_data_dir / L"default.custom.yaml");
     const auto operation = [&]() -> int {
+      ReportDeployStage(DeployStage::ApplyingSelection);
       SwitcherSettings settings;
       std::vector<const char*> ids;
       ids.reserve(selected.size());

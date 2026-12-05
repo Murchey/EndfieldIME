@@ -6,6 +6,8 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -31,6 +33,36 @@ struct BackupFileItem {
 };
 
 using BackupManifestItem = BackupFileItem;
+
+// Coarse, real stages of a deployment transaction. A windowed host installs a
+// DeployStageScope on the thread that runs the transaction; the same thread
+// reports stages here, so the synchronous transaction and its rollback stay
+// untouched and no cross-thread Rime calls are introduced.
+enum class DeployStage {
+  Preparing = 0,
+  ApplyingSelection,
+  Deploying,
+  Resuming,
+};
+
+using DeployStageReporter = std::function<void(DeployStage)>;
+
+// No-ops when the calling thread has no scope installed; a reporter that throws
+// never breaks the deployment.
+void ReportDeployStage(DeployStage stage);
+
+// Installs |reporter| for the current thread while alive. Nested scopes restore
+// the reporter they replaced.
+class DeployStageScope {
+ public:
+  explicit DeployStageScope(DeployStageReporter reporter);
+  ~DeployStageScope();
+  DeployStageScope(const DeployStageScope&) = delete;
+  DeployStageScope& operator=(const DeployStageScope&) = delete;
+
+ private:
+  std::shared_ptr<DeployStageReporter> reporter_;
+};
 
 // All functions are synchronous and report failure through |error|. They never
 // throw. Owners that need maintenance take the host callbacks so the deployer

@@ -144,6 +144,11 @@ jobs:
           if ($env:RELEASE_TAG) { $params.Tag = $env:RELEASE_TAG }
           .\scripts\release\Build-Release.ps1 @params
 
+      - name: Test input-mode icons and statistics menus
+        if: matrix.variant == 'msbuild'
+        shell: powershell
+        run: .\test\TestInputStatusResources.ps1
+
       - name: Test language profile helper
         if: matrix.variant == 'msbuild'
         shell: powershell

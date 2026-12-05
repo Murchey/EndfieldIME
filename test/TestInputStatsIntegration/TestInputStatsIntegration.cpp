@@ -12,6 +12,7 @@
 
 #include <windows.h>
 
+#include <EndfieldCommitCount.h>
 #include <EndfieldInputStats.h>
 #include <RimeWithWeasel.h>
 #include <WeaselUI.h>
@@ -490,6 +491,338 @@ void TestEmojiScalar() {
   handler.Finalize();
 }
 
+
+// ---------------------------------------------------------------------------
+// 7. A real Chinese multi-character candidate commit is counted by the
+//    user-perceived character count of the candidate that was on screen.
+// ---------------------------------------------------------------------------
+void TestChineseMultiCharacterCandidate() {
+  std::cout << "-- chinese multi-character candidate --\n";
+  g_user_data = CaseDir("chinese-word");
+  CHECK(PrepareDir(g_user_data));
+  UI ui;
+  RimeWithWeaselHandler handler(&ui);
+  handler.Initialize();
+  wchar_t client_info[WEASEL_IPC_BUFFER_LENGTH] = L".\n";
+  const WeaselSessionId session_id = handler.AddSession(client_info, nullptr);
+  CHECK(session_id != 0);
+  if (!session_id)
+    return;
+
+  CHECK(handler.FlushInputStatistics());
+  const InputStatsSummary before = ReadStatsOrZero(g_user_data);
+
+  for (const char* key = "nihao"; *key; ++key)
+    SendKey(handler, session_id, static_cast<UINT>(*key));
+  SendKey(handler, session_id, ibus::Keycode::space);
+  CHECK(!g_commits.empty());
+  if (g_commits.empty()) {
+    handler.RemoveSession(session_id);
+    handler.Finalize();
+    return;
+  }
+  const std::wstring committed = g_commits.back();
+  const std::uint64_t expected =
+      weasel::endfield::CountCommittedCharacters(committed);
+  CHECK(expected >= 2);
+  CHECK(handler.FlushInputStatistics());
+  const InputStatsSummary after = ReadStatsOrZero(g_user_data);
+  PrintSummary("chinese word", after);
+  CHECK_EQ(after.committed_characters - before.committed_characters, expected);
+
+  handler.RemoveSession(session_id);
+  handler.Finalize();
+}
+
+// ---------------------------------------------------------------------------
+// 8. Return commits the raw input (commit_raw_input) and must not be counted;
+//    a letter-only ASCII candidate from the English translator still counts.
+// ---------------------------------------------------------------------------
+void TestRawReturnAndAsciiCandidate() {
+  std::cout << "-- raw return excluded / ascii candidate included --\n";
+  g_user_data = CaseDir("raw-return");
+  CHECK(PrepareDir(g_user_data));
+  UI ui;
+  RimeWithWeaselHandler handler(&ui);
+  handler.Initialize();
+  wchar_t client_info[WEASEL_IPC_BUFFER_LENGTH] = L".\n";
+  const WeaselSessionId session_id = handler.AddSession(client_info, nullptr);
+  CHECK(session_id != 0);
+  if (!session_id)
+    return;
+
+  CHECK(handler.FlushInputStatistics());
+  const InputStatsSummary before = ReadStatsOrZero(g_user_data);
+
+  // Return sends the raw pinyin/letters, not a candidate.
+  for (const char* key = "nihao"; *key; ++key)
+    SendKey(handler, session_id, static_cast<UINT>(*key));
+  SendKey(handler, session_id, ibus::Keycode::Return);
+  CHECK(handler.FlushInputStatistics());
+  const InputStatsSummary raw = ReadStatsOrZero(g_user_data);
+  PrintSummary("raw return", raw);
+  CHECK_EQ(raw.committed_characters, before.committed_characters);
+
+  // An English word chosen from the English translator candidate list counts
+  // one character per letter, even though the text is ASCII.
+  for (const char* key = "hello"; *key; ++key)
+    SendKey(handler, session_id, static_cast<UINT>(*key));
+  SendKey(handler, session_id, ibus::Keycode::space);
+  // The English translator offers the word itself as a candidate; selecting it
+  // counts one character per letter even though the text is ASCII.
+  CHECK(!g_commits.empty());
+  CHECK(handler.FlushInputStatistics());
+  const InputStatsSummary ascii = ReadStatsOrZero(g_user_data);
+  PrintSummary("ascii candidate", ascii);
+  if (!g_commits.empty()) {
+    const std::uint64_t ascii_expected =
+        weasel::endfield::CountCommittedCharacters(g_commits.back());
+    CHECK(ascii_expected >= 5);
+    CHECK_EQ(ascii.committed_characters - raw.committed_characters,
+             ascii_expected);
+  }
+
+  handler.RemoveSession(session_id);
+  handler.Finalize();
+}
+
+// ---------------------------------------------------------------------------
+// 9. A directly committed punctuation mark is not a candidate commit.
+// ---------------------------------------------------------------------------
+void TestPunctuationNotCounted() {
+  std::cout << "-- punctuation direct output not counted --\n";
+  g_user_data = CaseDir("punctuation");
+  CHECK(PrepareDir(g_user_data));
+  UI ui;
+  RimeWithWeaselHandler handler(&ui);
+  handler.Initialize();
+  wchar_t client_info[WEASEL_IPC_BUFFER_LENGTH] = L".\n";
+  const WeaselSessionId session_id = handler.AddSession(client_info, nullptr);
+  CHECK(session_id != 0);
+  if (!session_id)
+    return;
+
+  CHECK(handler.FlushInputStatistics());
+  const InputStatsSummary before = ReadStatsOrZero(g_user_data);
+
+  // Punctuation inside a composition commits the punctuation mark directly.
+  for (const char* key = "nihao"; *key; ++key)
+    SendKey(handler, session_id, static_cast<UINT>(*key));
+  SendKey(handler, session_id, '.');
+  // Punctuation while composing submits the candidate plus the punctuation
+  // itself. Only the candidate part is typed text; the trailing punctuation is
+  // not counted.
+  CHECK(!g_commits.empty());
+  std::uint64_t candidate_part = 0;
+  if (!g_commits.empty()) {
+    const std::uint64_t whole =
+        weasel::endfield::CountCommittedCharacters(g_commits.back());
+    CHECK(whole >= 2);
+    candidate_part = whole > 1 ? whole - 1 : 0;
+  }
+  CHECK(handler.FlushInputStatistics());
+  const InputStatsSummary inside = ReadStatsOrZero(g_user_data);
+  PrintSummary("punctuation in composition", inside);
+  CHECK_EQ(inside.committed_characters - before.committed_characters,
+           candidate_part);
+
+  // Punctuation with no composition at all is a plain passthrough.
+  SendKey(handler, session_id, '.');
+  CHECK(handler.FlushInputStatistics());
+  const InputStatsSummary outside = ReadStatsOrZero(g_user_data);
+  PrintSummary("punctuation without composition", outside);
+  CHECK_EQ(outside.committed_characters, inside.committed_characters);
+
+  handler.RemoveSession(session_id);
+  handler.Finalize();
+}
+
+// ---------------------------------------------------------------------------
+// 10. Mouse selection goes through SelectCandidateOnCurrentPage, whose commit
+//     arrives with the next response. It must be counted exactly once.
+// ---------------------------------------------------------------------------
+void TestMouseSelectionCountsOnce() {
+  std::cout << "-- mouse candidate selection counted once --\n";
+  g_user_data = CaseDir("mouse-select");
+  CHECK(PrepareDir(g_user_data));
+  UI ui;
+  RimeWithWeaselHandler handler(&ui);
+  handler.Initialize();
+  wchar_t client_info[WEASEL_IPC_BUFFER_LENGTH] = L".\n";
+  const WeaselSessionId session_id = handler.AddSession(client_info, nullptr);
+  CHECK(session_id != 0);
+  if (!session_id)
+    return;
+
+  CHECK(handler.FlushInputStatistics());
+  const InputStatsSummary before = ReadStatsOrZero(g_user_data);
+
+  for (const char* key = "nihao"; *key; ++key)
+    SendKey(handler, session_id, static_cast<UINT>(*key));
+  handler.SelectCandidateOnCurrentPage(0, session_id);
+  // The pending commit is delivered by the next response. A harmless key that
+  // does not start a new candidate is used to flush it.
+  // Selecting a candidate already ended the composition, so the following
+  // space is a plain passthrough; the pending commit is delivered with this
+  // response anyway.
+  SendKey(handler, session_id, ibus::Keycode::space);
+  CHECK(handler.FlushInputStatistics());
+  const InputStatsSummary once = ReadStatsOrZero(g_user_data);
+  PrintSummary("after mouse", once);
+  const std::uint64_t counted_once =
+      once.committed_characters - before.committed_characters;
+  CHECK(counted_once >= 1);
+
+  // A following key must not repeat the same mouse commit.
+  SendKey(handler, session_id, 'a');
+  CHECK(handler.FlushInputStatistics());
+  const InputStatsSummary later = ReadStatsOrZero(g_user_data);
+  PrintSummary("after following key", later);
+  CHECK_EQ(later.committed_characters, once.committed_characters);
+
+  handler.RemoveSession(session_id);
+  handler.Finalize();
+}
+
+// ---------------------------------------------------------------------------
+// 11. A digit selected candidate commits once; the following space must not
+//     add the same candidate again.
+// ---------------------------------------------------------------------------
+void TestKeyboardDigitSelectionCountsOnce() {
+  std::cout << "-- keyboard digit selection counted once --\n";
+  g_user_data = CaseDir("digit-select");
+  CHECK(PrepareDir(g_user_data));
+  UI ui;
+  RimeWithWeaselHandler handler(&ui);
+  handler.Initialize();
+  wchar_t client_info[WEASEL_IPC_BUFFER_LENGTH] = L".\n";
+  const WeaselSessionId session_id = handler.AddSession(client_info, nullptr);
+  CHECK(session_id != 0);
+  if (!session_id)
+    return;
+
+  CHECK(handler.FlushInputStatistics());
+  const InputStatsSummary before = ReadStatsOrZero(g_user_data);
+  for (const char* key = "nihao"; *key; ++key)
+    SendKey(handler, session_id, static_cast<UINT>(*key));
+  SendKey(handler, session_id, '1');
+  CHECK(!g_commits.empty());
+  const std::uint64_t expected =
+      g_commits.empty()
+          ? 0
+          : weasel::endfield::CountCommittedCharacters(g_commits.back());
+  SendKey(handler, session_id, ibus::Keycode::space);
+  CHECK(handler.FlushInputStatistics());
+  const InputStatsSummary after = ReadStatsOrZero(g_user_data);
+  PrintSummary("digit select", after);
+  if (expected > 0)
+    CHECK_EQ(after.committed_characters - before.committed_characters,
+             expected);
+
+  handler.RemoveSession(session_id);
+  handler.Finalize();
+}
+
+
+// ---------------------------------------------------------------------------
+// 12. Auto-selected candidates (speller/auto_select: every digit of a complete
+//     code commits without a confirmation key) must be counted. A tiny table
+//     schema is installed in the isolated user directory so this does not
+//     depend on the bundled schemas.
+// ---------------------------------------------------------------------------
+bool WriteTextFile(const fs::path& path, const char* text) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  if (!out)
+    return false;
+  out << text;
+  return out.good();
+}
+
+void TestAutoSelectedCandidateCounted() {
+  std::cout << "-- auto-selected candidate --\n";
+  g_user_data = CaseDir("auto-select");
+  CHECK(PrepareDir(g_user_data));
+
+  static const char kSchema[] =
+      "---\n"
+      "schema:\n"
+      "  schema_id: auto_stat_test\n"
+      "  name: Auto Select Stat Test\n"
+      "  version: \"1\"\n"
+      "switches:\n"
+      "  - name: ascii_mode\n"
+      "    reset: 0\n"
+      "engine:\n"
+      "  processors:\n"
+      "    - ascii_composer\n"
+      "    - recognizer\n"
+      "    - key_binder\n"
+      "    - speller\n"
+      "    - punctuator\n"
+      "    - selector\n"
+      "    - navigator\n"
+      "    - express_editor\n"
+      "  segmentors:\n"
+      "    - ascii_segmentor\n"
+      "    - matcher\n"
+      "    - abc_segmentor\n"
+      "    - punct_segmentor\n"
+      "    - fallback_segmentor\n"
+      "  translators:\n"
+      "    - punct_translator\n"
+      "    - table_translator\n"
+      "  filters:\n"
+      "    - uniquifier\n"
+      "speller:\n"
+      "  alphabet: zyxwvutsrqponmlkjihgfedcba\n"
+      "  max_code_length: 4\n"
+      "  auto_select: true\n"
+      "translator:\n"
+      "  dictionary: auto_stat_test\n"
+      "  enable_completion: false\n"
+      "  enable_sentence: false\n"
+      "  enable_user_dict: false\n";
+  static const char kDictionary[] =
+      "---\n"
+      "name: auto_stat_test\n"
+      "version: \"1\"\n"
+      "sort: original\n"
+      "...\n"
+      "\xe8\x87\xaa\xe5\x8a\xa8\tabcd\n";
+  static const char kPatch[] =
+      "patch:\n"
+      "  schema_list:\n"
+      "    - schema: auto_stat_test\n";
+
+  CHECK(WriteTextFile(g_user_data / "auto_stat_test.schema.yaml", kSchema));
+  CHECK(WriteTextFile(g_user_data / "auto_stat_test.dict.yaml", kDictionary));
+  CHECK(WriteTextFile(g_user_data / "default.custom.yaml", kPatch));
+
+  UI ui;
+  RimeWithWeaselHandler handler(&ui);
+  handler.Initialize();
+  wchar_t client_info[WEASEL_IPC_BUFFER_LENGTH] = L".\n";
+  const WeaselSessionId session_id = handler.AddSession(client_info, nullptr);
+  CHECK(session_id != 0);
+  if (!session_id)
+    return;
+  CHECK(handler.FlushInputStatistics());
+  const InputStatsSummary before = ReadStatsOrZero(g_user_data);
+
+  // The fourth key completes the unique code and commits the two-character
+  // word immediately; no space or number key is pressed.
+  for (const char* key = "abcd"; *key; ++key)
+    SendKey(handler, session_id, static_cast<UINT>(*key));
+  CHECK(!g_commits.empty());
+  CHECK(handler.FlushInputStatistics());
+  const InputStatsSummary after = ReadStatsOrZero(g_user_data);
+  PrintSummary("auto-selected commit", after);
+  CHECK_EQ(after.committed_characters - before.committed_characters, 2);
+
+  handler.RemoveSession(session_id);
+  handler.Finalize();
+}
+
 }  // namespace
 
 // Test-local path overrides. Keeping these out of WeaselUtility.cpp is what
@@ -528,6 +861,12 @@ int main(int argc, char** argv) {
   TestFinalizeReload();
   TestNewUserDirectoryReadsStats();
   TestEmojiScalar();
+  TestChineseMultiCharacterCandidate();
+  TestRawReturnAndAsciiCandidate();
+  TestPunctuationNotCounted();
+  TestMouseSelectionCountsOnce();
+  TestKeyboardDigitSelectionCountsOnce();
+  TestAutoSelectedCandidateCounted();
   std::cout << "\nchecks=" << g_total << " failed=" << g_failed << "\n";
   return g_failed == 0 ? 0 : 1;
 }

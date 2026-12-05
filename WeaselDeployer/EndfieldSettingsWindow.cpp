@@ -26,9 +26,11 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #pragma comment(lib, "comctl32.lib")
@@ -38,6 +40,31 @@
 #pragma comment(lib, "shell32.lib")
 
 namespace weasel::deployer {
+
+struct DeployProgressSession::State {
+  std::mutex mutex;
+  DeployProgressTheme theme;
+  std::wstring heading;
+  std::wstring stage_text;
+  std::wstring detail;
+  int index = 1;
+  int total = 4;
+  bool failed = false;
+  bool closing = false;
+  // Parent/owner is deliberately not stored: the progress window is always a
+  // top-level popup, so no cross-thread owner relationship is ever created.
+  HWND window = nullptr;
+  HANDLE ready = nullptr;
+  std::thread thread;
+  RECT bounds{};
+  ULONGLONG started = 0;
+  HFONT font_eyebrow = nullptr;
+  HFONT font_heading = nullptr;
+  HFONT font_ui = nullptr;
+  HFONT font_small = nullptr;
+  HFONT font_num = nullptr;
+};
+
 namespace {
 
 constexpr wchar_t kWindowTitle[] = L"EndfieldIME | 设置";
@@ -203,6 +230,502 @@ std::wstring FormatBytes(uintmax_t bytes) {
 
 bool SystemDarkMode() {
   return IsUserDarkMode() != FALSE;
+}
+
+// ---------------------------------------------------------------------------
+// Deployment progress window
+//
+// The deployment transaction stays on the caller's thread, so Rime, the
+// maintenance marker and the rollback path keep exactly their original thread
+// affinity. Only this window lives on a dedicated UI thread: it paints,
+// animates and stays draggable while the synchronous deployment runs. Stages
+// are real (saving, deploying, resuming); the bar is indeterminate, because a
+// deployment has no honest percentage to show.
+
+constexpr wchar_t kDeployProgressClass[] = L"EndfieldDeployProgressWindow";
+constexpr wchar_t kDeployProgressTitle[] = L"EndfieldIME | 部署进度";
+constexpr UINT kDeployStageMessage = WM_APP + 221;
+constexpr UINT kDeployCloseMessage = WM_APP + 222;
+constexpr int kDeployStatusControl = 4201;
+constexpr int kDeployWidth = 540;
+constexpr int kDeployHeight = 264;
+constexpr int kDeployStageTotal = 4;
+constexpr UINT kDeployTimer = 1;
+constexpr UINT kDeployTimerPeriod = 40;
+
+int DeployPx(int value, UINT dpi) {
+  return MulDiv(value, static_cast<int>(dpi), 96);
+}
+
+std::wstring DeployStageLabel(DeployStage stage, int* index) {
+  switch (stage) {
+    case DeployStage::Preparing:
+      if (index) *index = 1;
+      return L"正在准备部署";
+    case DeployStage::ApplyingSelection:
+      if (index) *index = 2;
+      return L"正在保存方案选择";
+    case DeployStage::Deploying:
+      if (index) *index = 3;
+      return L"正在编译并部署输入方案";
+    case DeployStage::Resuming:
+      if (index) *index = 4;
+      return L"正在恢复输入服务";
+  }
+  return L"正在部署";
+}
+
+// Loads Saira once for the whole process; the installer exits soon after, so
+// the font resource intentionally lives until process exit.
+std::wstring DeployResolveLatinFace(const std::wstring& requested) {
+  if (!requested.empty())
+    return requested;
+  static std::once_flag once;
+  static std::wstring face = L"Bahnschrift";
+  std::call_once(once, [] {
+    const HRSRC resource =
+        FindResourceW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDR_SAIRA_FONT),
+                      RT_RCDATA);
+    if (!resource)
+      return;
+    const DWORD size = SizeofResource(nullptr, resource);
+    const HGLOBAL loaded = LoadResource(nullptr, resource);
+    void* data = loaded ? LockResource(loaded) : nullptr;
+    if (!data || !size)
+      return;
+    DWORD count = 0;
+    if (AddFontMemResourceEx(data, size, nullptr, &count) && count)
+      face = L"Saira";
+  });
+  return face;
+}
+
+struct DeployPaintData {
+  DeployProgressTheme theme;
+  std::wstring heading;
+  std::wstring stage;
+  std::wstring detail;
+  int index = 0;
+  int total = 0;
+  bool failed = false;
+  ULONGLONG elapsed = 0;
+};
+
+void DeployDrawText(HDC dc, HFONT font, const std::wstring& text, RECT rect,
+                    COLORREF color, UINT flags, int extra = 0) {
+  if (text.empty())
+    return;
+  HGDIOBJ old = SelectObject(dc, font);
+  SetBkMode(dc, TRANSPARENT);
+  SetTextColor(dc, color);
+  SetTextCharacterExtra(dc, extra);
+  DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &rect, flags);
+  SetTextCharacterExtra(dc, 0);
+  if (old)
+    SelectObject(dc, old);
+}
+
+void DeployDrawRule(HDC dc, int x1, int y, int x2, COLORREF color) {
+  HPEN pen = CreatePen(PS_SOLID, 1, color);
+  HGDIOBJ old = SelectObject(dc, pen);
+  MoveToEx(dc, x1, y, nullptr);
+  LineTo(dc, x2, y);
+  SelectObject(dc, old);
+  DeleteObject(pen);
+}
+
+void DeployHatch(HDC dc, const RECT& rect, COLORREF color, UINT dpi) {
+  const int step = (std::max)(3, DeployPx(6, dpi));
+  const int height = rect.bottom - rect.top;
+  HPEN pen = CreatePen(PS_SOLID, 1, color);
+  HGDIOBJ old = SelectObject(dc, pen);
+  for (int x = rect.left - height; x < rect.right; x += step) {
+    MoveToEx(dc, x, rect.bottom, nullptr);
+    LineTo(dc, x + height, rect.top);
+  }
+  SelectObject(dc, old);
+  DeleteObject(pen);
+}
+
+void DeployCreateFonts(DeployProgressSession::State* state, UINT dpi) {
+  const auto font = [dpi](int px, int weight, const wchar_t* face) {
+    return CreateFontW(-DeployPx(px, dpi), 0, 0, 0, weight, FALSE, FALSE, FALSE,
+                       DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                       CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
+  };
+  state->font_eyebrow =
+      font(11, FW_SEMIBOLD, state->theme.latin_face.c_str());
+  state->font_heading = font(20, FW_BOLD, L"Microsoft YaHei");
+  state->font_ui = font(14, FW_SEMIBOLD, L"Microsoft YaHei");
+  state->font_small = font(12, FW_NORMAL, L"Microsoft YaHei");
+  state->font_num = font(13, FW_NORMAL, state->theme.latin_face.c_str());
+}
+
+void DeployDestroyFonts(DeployProgressSession::State* state) {
+  for (HFONT* font : {&state->font_eyebrow, &state->font_heading,
+                      &state->font_ui, &state->font_small,
+                      &state->font_num}) {
+    if (*font)
+      DeleteObject(*font);
+    *font = nullptr;
+  }
+}
+
+void DeploySyncStatusText(HWND window, DeployProgressSession::State* state) {
+  if (!state)
+    return;
+  std::wstring text;
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    text = state->failed ? std::wstring(L"部署失败") : state->stage_text;
+    if (state->failed && !state->detail.empty())
+      text += L" │ " + state->detail;
+  }
+  if (HWND status = GetDlgItem(window, kDeployStatusControl))
+    SetWindowTextW(status, text.c_str());
+}
+
+void DeployPaintWindow(HWND window, DeployProgressSession::State* state) {
+  PAINTSTRUCT paint{};
+  HDC target = BeginPaint(window, &paint);
+  RECT rect{};
+  GetClientRect(window, &rect);
+  DeployPaintData data;
+  if (state) {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    data.theme = state->theme;
+    data.heading = state->heading;
+    data.stage = state->stage_text;
+    data.detail = state->detail;
+    data.index = state->index;
+    data.total = state->total;
+    data.failed = state->failed;
+    data.elapsed = GetTickCount64() - state->started;
+  }
+  if (rect.right <= 0 || rect.bottom <= 0) {
+    EndPaint(window, &paint);
+    return;
+  }
+  HDC dc = CreateCompatibleDC(target);
+  HBITMAP bitmap = CreateCompatibleBitmap(target, rect.right, rect.bottom);
+  HGDIOBJ old_bitmap = dc ? SelectObject(dc, bitmap) : nullptr;
+  const UINT dpi = WindowDpi(window);
+  const auto px = [dpi](int value) { return DeployPx(value, dpi); };
+  const DeployProgressTheme& theme = data.theme;
+  const int left = px(28);
+  const int right = rect.right - px(28);
+
+  HBRUSH paper = CreateSolidBrush(theme.paper);
+  FillRect(dc, &rect, paper);
+  DeleteObject(paper);
+  HBRUSH frame = CreateSolidBrush(theme.ink);
+  FrameRect(dc, &rect, frame);
+  DeleteObject(frame);
+
+  DeployDrawText(dc, state ? state->font_eyebrow : nullptr, L"// DEPLOY",
+                 {left, px(20), right, px(38)}, theme.ink2,
+                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX, px(2));
+  DeployDrawText(dc, state ? state->font_heading : nullptr, data.heading,
+                 {left, px(40), right, px(76)}, theme.ink,
+                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX |
+                     DT_END_ELLIPSIS);
+  DeployDrawRule(dc, left, px(92), right, theme.rule);
+
+  const int stage_top = px(104);
+  const int stage_bottom = px(132);
+  int stage_left = left;
+  if (data.failed) {
+    HBRUSH accent = CreateSolidBrush(theme.signal);
+    FillRect(dc,
+             &RECT{left, stage_top + px(2), left + px(3), stage_bottom - px(2)},
+             accent);
+    DeleteObject(accent);
+    stage_left = left + px(12);
+  }
+  DeployDrawText(dc, state ? state->font_ui : nullptr, data.stage,
+                 {stage_left, stage_top, right - px(108), stage_bottom},
+                 theme.ink,
+                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+  if (data.index > 0 && data.total > 0) {
+    wchar_t counter[32] = {};
+    swprintf_s(counter, L"%02d / %02d", data.index, data.total);
+    DeployDrawText(dc, state ? state->font_num : nullptr, counter,
+                   {right - px(104), stage_top, right, stage_bottom},
+                   theme.ink2,
+                   DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  }
+
+  const RECT track{left, px(146), right, px(152)};
+  HBRUSH chip = CreateSolidBrush(theme.chip);
+  FillRect(dc, &track, chip);
+  DeleteObject(chip);
+  if (!theme.high_contrast) {
+    const int saved = SaveDC(dc);
+    IntersectClipRect(dc, track.left, track.top, track.right, track.bottom);
+    DeployHatch(dc, track, Blend(theme.chip, theme.ink, 0.18), dpi);
+    RestoreDC(dc, saved);
+  }
+  if (!data.failed && !theme.high_contrast) {
+    const int width = track.right - track.left;
+    const int segment = (std::max)(px(26), width * 28 / 100);
+    const double phase =
+        theme.animate ? static_cast<double>(data.elapsed % 1300) / 1300.0 : 0.18;
+    const int x = track.left +
+                  static_cast<int>((width - segment) * phase);
+    HBRUSH signal = CreateSolidBrush(theme.signal);
+    FillRect(dc, &RECT{x, track.top, x + segment, track.bottom}, signal);
+    DeleteObject(signal);
+  }
+
+  if (data.failed && !data.detail.empty()) {
+    DeployDrawText(dc, state ? state->font_small : nullptr, data.detail,
+                   {left, px(164), right, px(206)}, theme.ink2,
+                   DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
+  }
+  DeployDrawRule(dc, left, px(214), right, theme.rule);
+  DeployDrawText(dc, state ? state->font_small : nullptr,
+                 data.failed ? L"部署未完成；重试会重新保存方案并部署。"
+                             : L"完成后窗口自动关闭；请保持 EndfieldIME 运行。",
+                 {left, px(222), right - px(176), px(250)}, theme.ink2,
+                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+  wchar_t elapsed[64] = {};
+  swprintf_s(elapsed, L"已用 %llu 秒",
+             static_cast<unsigned long long>(data.elapsed / 1000));
+  DeployDrawText(dc, state ? state->font_num : nullptr, elapsed,
+                 {right - px(166), px(222), right, px(250)}, theme.ink2,
+                 DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+  BitBlt(target, 0, 0, rect.right, rect.bottom, dc, 0, 0, SRCCOPY);
+  if (old_bitmap)
+    SelectObject(dc, old_bitmap);
+  DeleteObject(bitmap);
+  DeleteDC(dc);
+  EndPaint(window, &paint);
+}
+
+LRESULT CALLBACK DeployProgressProc(HWND window,
+                                    UINT message,
+                                    WPARAM wparam,
+                                    LPARAM lparam) {
+  auto* state = reinterpret_cast<DeployProgressSession::State*>(
+      GetWindowLongPtrW(window, GWLP_USERDATA));
+  switch (message) {
+    case WM_NCCREATE: {
+      auto* create = reinterpret_cast<CREATESTRUCTW*>(lparam);
+      SetWindowLongPtrW(window, GWLP_USERDATA,
+                        reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+      // Default processing is what copies CREATESTRUCT::lpszName into the
+      // window text and completes non-client initialisation. Swallowing the
+      // message leaves the caption unset, so the window has no readable title
+      // even inside this process.
+      return DefWindowProcW(window, message, wparam, lparam);
+    }
+    case WM_CREATE:
+      if (!state)
+        return -1;
+      DeployCreateFonts(state, WindowDpi(window));
+      if (HWND status = CreateWindowExW(
+              0, L"STATIC", L"", WS_CHILD, 0, 0, 0, 0, window,
+              reinterpret_cast<HMENU>(static_cast<INT_PTR>(kDeployStatusControl)),
+              GetModuleHandleW(nullptr), nullptr)) {
+        SendMessageW(status, WM_SETFONT,
+                     reinterpret_cast<WPARAM>(state->font_small), TRUE);
+        ShowWindow(status, SW_HIDE);
+        DeploySyncStatusText(window, state);
+      }
+      // Elapsed time is real data, so the timer runs even when motion is
+      // reduced; the indeterminate bar itself only moves when motion allows it.
+      SetTimer(window, kDeployTimer,
+               state->theme.animate ? kDeployTimerPeriod : 200, nullptr);
+      return 0;
+    case kDeployStageMessage:
+      DeploySyncStatusText(window, state);
+      InvalidateRect(window, nullptr, FALSE);
+      return 0;
+    case WM_TIMER:
+      if (wparam == kDeployTimer) {
+        InvalidateRect(window, nullptr, FALSE);
+        return 0;
+      }
+      break;
+    case WM_DPICHANGED: {
+      if (!state)
+        return 0;
+      DeployDestroyFonts(state);
+      DeployCreateFonts(state, HIWORD(wparam));
+      const auto* bounds = reinterpret_cast<const RECT*>(lparam);
+      SetWindowPos(window, nullptr, bounds->left, bounds->top,
+                   bounds->right - bounds->left, bounds->bottom - bounds->top,
+                   SWP_NOZORDER | SWP_NOACTIVATE);
+      InvalidateRect(window, nullptr, FALSE);
+      return 0;
+    }
+    case WM_PAINT:
+      DeployPaintWindow(window, state);
+      return 0;
+    case WM_ERASEBKGND:
+      return 1;
+    case WM_NCHITTEST:
+      // The window has no caption; letting the body act as one keeps it
+      // movable, which is also how a user confirms it is still responsive.
+      return HTCAPTION;
+    case WM_CLOSE:
+      // Closing is owned by the deployment caller, never by the X key.
+      return 0;
+    case kDeployCloseMessage:
+      KillTimer(window, kDeployTimer);
+      DestroyWindow(window);
+      return 0;
+    case WM_DESTROY:
+      KillTimer(window, kDeployTimer);
+      if (state) {
+        DeployDestroyFonts(state);
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (state->window == window)
+          state->window = nullptr;
+      }
+      PostQuitMessage(0);
+      return 0;
+    default:
+      break;
+  }
+  return DefWindowProcW(window, message, wparam, lparam);
+}
+
+void DeployRegisterClass() {
+  static std::once_flag once;
+  std::call_once(once, [] {
+    WNDCLASSEXW info{sizeof(WNDCLASSEXW)};
+    info.style = 0;
+    info.lpfnWndProc = DeployProgressProc;
+    info.hInstance = GetModuleHandleW(nullptr);
+    info.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    info.lpszClassName = kDeployProgressClass;
+    RegisterClassExW(&info);
+  });
+}
+
+RECT DeployBounds(HWND owner, UINT dpi) {
+  const int width = DeployPx(kDeployWidth, dpi);
+  const int height = DeployPx(kDeployHeight, dpi);
+  RECT area{};
+  if (!owner || !GetWindowRect(owner, &area)) {
+    MONITORINFO monitor{sizeof(MONITORINFO)};
+    if (GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTOPRIMARY),
+                        &monitor))
+      area = monitor.rcWork;
+    else
+      area = RECT{0, 0, GetSystemMetrics(SM_CXSCREEN),
+                  GetSystemMetrics(SM_CYSCREEN)};
+  }
+  const int x = area.left + ((area.right - area.left) - width) / 2;
+  const int y = area.top + ((area.bottom - area.top) - height) / 2;
+  return RECT{x, y, x + width, y + height};
+}
+
+void DeployRunThread(std::shared_ptr<DeployProgressSession::State> state) {
+  DeployRegisterClass();
+  const RECT bounds = state->bounds;
+  const DWORD ex_style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+  const DWORD style = WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+  const int width = bounds.right - bounds.left;
+  const int height = bounds.bottom - bounds.top;
+  // Never parent this window to the owner dialog. The owner lives on the
+  // deployment thread, which is inside the deployment call and therefore not
+  // pumping messages; a cross-thread owner would make every synchronous call
+  // the system sends between the two windows wait on that stalled thread.
+  // Positioning already came from DeployBounds(owner, dpi) on the caller.
+  const auto signal_ready = [state] {
+    if (state->ready)
+      SetEvent(state->ready);
+  };
+  HWND window = CreateWindowExW(
+      ex_style, kDeployProgressClass, kDeployProgressTitle, style, bounds.left,
+      bounds.top, width, height, nullptr, nullptr, GetModuleHandleW(nullptr),
+      state.get());
+  if (!window) {
+    signal_ready();
+    return;
+  }
+  bool closing = false;
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->closing)
+      closing = true;
+    else
+      state->window = window;
+  }
+  if (closing) {
+    DestroyWindow(window);
+    signal_ready();
+    return;
+  }
+  // The no-owner installation path initially has no window DPI. Resolve it
+  // from the created window before showing it, using the same logical size
+  // as the painter so the footer remains visible at every display scale.
+  const UINT dpi = WindowDpi(window);
+  const int scaled_width = DeployPx(kDeployWidth, dpi);
+  const int scaled_height = DeployPx(kDeployHeight, dpi);
+  SetWindowPos(window, nullptr,
+               bounds.left + (width - scaled_width) / 2,
+               bounds.top + (height - scaled_height) / 2,
+               scaled_width, scaled_height, SWP_NOZORDER | SWP_NOACTIVATE);
+  ShowWindow(window, SW_SHOWNOACTIVATE);
+  UpdateWindow(window);
+  // Every exit path above and below signals "ready", so the caller can never
+  // wait forever on a window thread that failed to create anything. Readiness
+  // is published only once the window is shown and registered in the shared
+  // state, so the caller cannot observe a window that is not yet usable.
+  signal_ready();
+  MSG message{};
+  while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+    TranslateMessage(&message);
+    DispatchMessageW(&message);
+  }
+}
+
+void DeployPublish(const std::shared_ptr<DeployProgressSession::State>& state,
+                   const std::wstring& text,
+                   int index,
+                   int total,
+                   bool failed,
+                   const std::wstring& detail) {
+  if (!state)
+    return;
+  HWND window = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (!text.empty())
+      state->stage_text = text;
+    if (index > 0)
+      state->index = index;
+    if (total > 0)
+      state->total = total;
+    state->failed = failed;
+    state->detail = detail;
+    window = state->window;
+  }
+  if (window)
+    PostMessageW(window, kDeployStageMessage, 0, 0);
+}
+
+void DeployClose(const std::shared_ptr<DeployProgressSession::State>& state) {
+  if (!state)
+    return;
+  HWND window = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->closing = true;
+    window = state->window;
+  }
+  if (window)
+    PostMessageW(window, kDeployCloseMessage, 0, 0);
+  if (state->thread.joinable())
+    state->thread.join();
+  if (state->ready) {
+    CloseHandle(state->ready);
+    state->ready = nullptr;
+  }
 }
 
 class SettingsWindow {
@@ -443,6 +966,7 @@ class SettingsWindow {
   void ShowFontLicense();
 
   void SetStatus(std::wstring text, bool error = false);
+  DeployProgressTheme DeployTheme() const;
   bool BeginBusy(const std::wstring& text);
   void EndBusy();
 
@@ -1839,9 +2363,29 @@ void SettingsWindow::ApplySchemaSelection() {
     if (!BeginBusy(L"正在应用所选方案并部署，请稍候…"))
       return;
     std::wstring error;
-    const bool applied = ApplySchemas(callbacks_, selected, &error);
+    // The deployment runs on this thread with its original transaction and
+    // rollback; only the progress window sits on its own UI thread, so it
+    // keeps repainting and moving while Rime compiles the workspace.
+    const int outcome = RunWithDeployProgress(
+        dialog_, DeployTheme(), L"正在应用并部署输入方案",
+        [&](DeployProgressSession& session) -> int {
+          for (;;) {
+            std::wstring attempt_error;
+            if (ApplySchemas(callbacks_, selected, &attempt_error))
+              return 0;
+            error = attempt_error.empty() ? L"方案未能应用。" : attempt_error;
+            session.Fail(error);
+            const std::wstring message =
+                error + L"\n\n重试会重新保存方案选择并再次部署；取消会保留原选择，"
+                        L"可稍后从托盘菜单重新部署。";
+            if (MessageBoxW(dialog_, message.c_str(), L"部署失败",
+                            MB_RETRYCANCEL | MB_ICONWARNING) != IDRETRY)
+              return 1;
+            session.Stage(L"正在重试部署", 1, 4);
+          }
+        });
     EndBusy();
-    if (!applied) {
+    if (outcome != 0) {
       SetStatus(error.empty() ? L"方案未应用。" : error, true);
       InvalidateRect(dialog_, nullptr, FALSE);
       return;
@@ -3727,6 +4271,27 @@ void SettingsWindow::SetStatus(std::wstring text, bool error) {
   InvalidateRect(dialog_, nullptr, FALSE);
 }
 
+DeployProgressTheme SettingsWindow::DeployTheme() const {
+  DeployProgressTheme theme;
+  theme.paper = palette_.paper;
+  theme.panel = palette_.panel;
+  theme.ink = palette_.ink;
+  theme.ink2 = palette_.ink2;
+  theme.rule = palette_.rule;
+  theme.chip = palette_.chip;
+  theme.signal = palette_.signal;
+  theme.onSignal = palette_.onSignal;
+  theme.latin_face = saira_face_;
+  theme.dpi = static_cast<UINT>(dpi_);
+  theme.dark = palette_.dark;
+  theme.high_contrast = palette_.high_contrast;
+  theme.animate =
+      weasel::EffectiveEndfieldMotion(appearance_.motion) !=
+          weasel::kEndfieldMotionOff &&
+      !palette_.high_contrast;
+  return theme;
+}
+
 bool SettingsWindow::BeginBusy(const std::wstring& text) {
   if (busy_)
     return false;
@@ -3944,6 +4509,103 @@ LRESULT CALLBACK SettingsWindow::ListSubclass(HWND window,
 }
 
 }  // namespace
+
+void DeployProgressSession::Stage(const std::wstring& text, int index, int total) {
+  DeployPublish(state_, text, index, total, false, L"");
+}
+
+void DeployProgressSession::Fail(const std::wstring& detail) {
+  DeployPublish(state_, L"部署失败", 0, 0, true, detail);
+}
+
+DeployProgressTheme CurrentDeployProgressTheme() {
+  DeployProgressTheme theme;
+  theme.dpi = 96;
+  const auto appearance = weasel::LoadEndfieldAppearance();
+  bool dark = SystemDarkMode();
+  const wchar_t* forced = _wgetenv(L"ENDFIELD_SETTINGS_THEME");
+  if (forced && _wcsicmp(forced, L"light") == 0)
+    dark = false;
+  else if (forced && _wcsicmp(forced, L"dark") == 0)
+    dark = true;
+  else if (appearance.theme == 1)
+    dark = appearance.color_mode == 2 ||
+           (appearance.color_mode == 0 && dark);
+  theme.dark = dark;
+  theme.high_contrast = weasel::EndfieldHighContrast();
+  if (theme.high_contrast) {
+    theme.paper = GetSysColor(COLOR_WINDOW);
+    theme.panel = GetSysColor(COLOR_WINDOW);
+    theme.ink = GetSysColor(COLOR_WINDOWTEXT);
+    theme.ink2 = GetSysColor(COLOR_GRAYTEXT);
+    theme.rule = GetSysColor(COLOR_BTNSHADOW);
+    theme.chip = GetSysColor(COLOR_BTNFACE);
+    theme.signal = GetSysColor(COLOR_HIGHLIGHT);
+    theme.onSignal = GetSysColor(COLOR_HIGHLIGHTTEXT);
+  } else if (dark) {
+    theme.paper = RGB(0x19, 0x19, 0x19);
+    theme.panel = RGB(0x22, 0x22, 0x22);
+    theme.ink = RGB(0xed, 0xed, 0xed);
+    theme.ink2 = RGB(0xa3, 0xa3, 0xa3);
+    theme.rule = RGB(0x35, 0x35, 0x35);
+    theme.chip = RGB(0x2e, 0x2e, 0x2e);
+  }
+  theme.animate =
+      weasel::EffectiveEndfieldMotion(appearance.motion) !=
+          weasel::kEndfieldMotionOff &&
+      !theme.high_contrast;
+  return theme;
+}
+
+int RunWithDeployProgress(
+    HWND owner,
+    const DeployProgressTheme& theme,
+    const std::wstring& heading,
+    const std::function<int(DeployProgressSession&)>& work) {
+  auto state = std::make_shared<DeployProgressSession::State>();
+  state->theme = theme;
+  state->theme.latin_face = DeployResolveLatinFace(theme.latin_face);
+  state->heading = heading;
+  state->stage_text = L"正在准备部署";
+  state->started = GetTickCount64();
+  // The owner is used only to pick a position: it is never handed to
+  // CreateWindowExW, because the owner lives on this (deployment) thread and
+  // will not pump messages until the deployment finishes.
+  const UINT dpi =
+      theme.dpi ? theme.dpi : (owner ? WindowDpi(owner) : 96);
+  state->theme.dpi = dpi;
+  state->bounds = DeployBounds(owner, dpi);
+  state->ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  try {
+    state->thread = std::thread(DeployRunThread, state);
+  } catch (...) {
+    // No window thread: the deployment still runs and reports nowhere.
+  }
+  if (state->thread.joinable() && state->ready) {
+    // The window thread signals readiness on every path, including a failed
+    // CreateWindowExW, so this wait is bounded and cannot hide a deadlock.
+    // On timeout the deployment still proceeds windowless rather than stall;
+    // the shared window handle is left to the thread that owns it.
+    WaitForSingleObject(state->ready, 5000);
+  }
+
+  DeployProgressSession session;
+  session.state_ = state;
+  DeployStageScope stages([state](DeployStage stage) {
+    int index = 0;
+    const std::wstring text = DeployStageLabel(stage, &index);
+    DeployPublish(state, text, index, kDeployStageTotal, false, L"");
+  });
+  int result = 1;
+  try {
+    result = work(session);
+  } catch (...) {
+    DeployClose(state);
+    throw;
+  }
+  DeployClose(state);
+  return result;
+}
 
 INT_PTR ShowEndfieldSettings(HWND owner,
                              const ManagementCenterCallbacks& callbacks,

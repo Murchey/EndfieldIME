@@ -10,6 +10,7 @@
 
 #include <windows.h>
 
+#include <EndfieldCommitCount.h>
 #include <EndfieldInputStats.h>
 
 #include <algorithm>
@@ -1008,6 +1009,42 @@ void TestExplicitPaths() {
   CHECK(!fs::exists(missing));
 }
 
+
+// ---------------------------------------------------------------------------
+// User-perceived characters (grapheme clusters) for submitted text. The count
+// is what a candidate contributes, so combined emoji and variation selectors
+// count as one while CJK characters and ASCII letters each count one.
+// ---------------------------------------------------------------------------
+void TestCommittedCharacterCounts() {
+  std::cout << "-- committed character counts --\n";
+  using weasel::endfield::CountCommittedCharacters;
+
+  CHECK_EQ(CountCommittedCharacters(L""), 0);
+  CHECK_EQ(CountCommittedCharacters(L"a"), 1);
+  CHECK_EQ(CountCommittedCharacters(L"hello"), 5);
+  CHECK_EQ(CountCommittedCharacters(L"Hello, world"), 12);
+  CHECK_EQ(CountCommittedCharacters(L"\u5f00\u5fc3"), 2);        // 开心
+  CHECK_EQ(CountCommittedCharacters(L"\u5f00\u5fc3\u4e86"), 3);  // 开心了
+  CHECK_EQ(CountCommittedCharacters(L"\u4f60\u597dabc"), 5);      // 你好abc
+
+  // Emoji with a variation selector: U+2764 U+FE0F.
+  CHECK_EQ(CountCommittedCharacters(L"\u2764\uFE0F"), 1);
+  // Emoji presentation plus skin-tone modifier: U+1F44D U+1F3FD.
+  CHECK_EQ(CountCommittedCharacters(L"\U0001F44D\U0001F3FD"), 1);
+  // ZWJ family: U+1F468 ZWJ U+1F469 ZWJ U+1F467 ZWJ U+1F466.
+  CHECK_EQ(CountCommittedCharacters(
+               L"\U0001F468\u200D\U0001F469\u200D\U0001F467\u200D\U0001F466"),
+           1);
+  // Regional-indicator flag pair: U+1F1E8 U+1F1F3.
+  CHECK_EQ(CountCommittedCharacters(L"\U0001F1E8\U0001F1F3"), 1);
+  // Keycap: '1' U+FE0F U+20E3.
+  CHECK_EQ(CountCommittedCharacters(L"1\uFE0F\u20E3"), 1);
+  // Two emoji stay two user-perceived characters.
+  CHECK_EQ(CountCommittedCharacters(L"\U0001F600\U0001F601"), 2);
+  // A combining acute accent stays inside one cluster.
+  CHECK_EQ(CountCommittedCharacters(L"e\u0301"), 1);
+}
+
 void Run(const char* name, void (*test)()) {
   std::cout << "\n=== " << name << " ===\n";
   test();
@@ -1036,6 +1073,7 @@ int wmain(int argc, wchar_t** argv) {
   }
   std::cout << "test root: " << g_root.string() << "\n";
 
+  Run("committed character counts", TestCommittedCharacterCounts);
   Run("day validation", TestDayValidation);
   Run("counts and rates", TestCountsAndRates);
   Run("idle and peak", TestIdleAndPeak);

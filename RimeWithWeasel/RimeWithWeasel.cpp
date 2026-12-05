@@ -5,6 +5,7 @@
 #include <WeaselStyleColor.h>
 #include <WeaselUtility.h>
 #include <EndfieldCandidateFont.h>
+#include <EndfieldCommitCount.h>
 
 #include <filesystem>
 #include <map>
@@ -307,6 +308,22 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
   if (m_disabled)
     return FALSE;
   RimeSessionId session_id = to_session_id(ipc_id);
+  _CaptureCommitCandidates(ipc_id);
+  auto& commit_state = get_session_status(ipc_id);
+  if (!commit_state.candidate_commit_pending) {
+    commit_state.raw_input_commit = keyEvent.keycode == ibus::Keycode::Return ||
+                                    keyEvent.keycode == ibus::Keycode::Shift_L ||
+                                    keyEvent.keycode == ibus::Keycode::Shift_R;
+  }
+  const bool code_key = (keyEvent.keycode >= 'a' && keyEvent.keycode <= 'z') ||
+                        (keyEvent.keycode >= 'A' && keyEvent.keycode <= 'Z');
+  commit_state.automatic_candidate_commit =
+      !commit_state.candidate_commit_pending && code_key &&
+      !(keyEvent.mask & ~(ibus::Modifier::SHIFT_MASK | ibus::Modifier::LOCK_MASK)) &&
+      !commit_state.commit_raw_input.empty() &&
+      !rime_api->get_option(session_id, "ascii_mode");
+  if (commit_state.automatic_candidate_commit)
+    commit_state.commit_raw_input.push_back(static_cast<char>(keyEvent.keycode));
   Bool handled = rime_api->process_key(session_id, keyEvent.keycode,
                                        expand_ibus_modifier(keyEvent.mask));
   const bool deletion = keyEvent.keycode == ibus::Keycode::BackSpace ||
@@ -339,6 +356,7 @@ void RimeWithWeaselHandler::CommitComposition(WeaselSessionId ipc_id) {
   DLOG(INFO) << "Commit composition: ipc_id = " << ipc_id;
   if (m_disabled)
     return;
+  _CaptureCommitCandidates(ipc_id);
   rime_api->commit_composition(to_session_id(ipc_id));
   _UpdateUI(ipc_id);
   m_active_session = ipc_id;
@@ -360,7 +378,15 @@ void RimeWithWeaselHandler::SelectCandidateOnCurrentPage(
              << ", index = " << index;
   if (m_disabled)
     return;
-  rime_api->select_candidate_on_current_page(to_session_id(ipc_id), index);
+  _CaptureCommitCandidates(ipc_id, static_cast<int>(index));
+  const Bool selected = rime_api->select_candidate_on_current_page(
+      to_session_id(ipc_id), index);
+  auto& session = get_session_status(ipc_id);
+  session.candidate_commit_pending = selected != FALSE;
+  if (!session.candidate_commit_pending) {
+    session.commit_candidates.clear();
+    session.commit_raw_input.clear();
+  }
 }
 
 bool RimeWithWeaselHandler::HighlightCandidateOnCurrentPage(
@@ -798,6 +824,34 @@ inline std::string _GetLabelText(const std::vector<Text>& labels,
   return wtou8(std::wstring(buffer));
 }
 
+void RimeWithWeaselHandler::_CaptureCommitCandidates(WeaselSessionId ipc_id,
+                                                       int index) {
+  auto& session = get_session_status(ipc_id);
+  if (session.candidate_commit_pending)
+    return;
+  session.commit_candidates.clear();
+  session.commit_raw_input.clear();
+  session.automatic_candidate_commit = false;
+  session.raw_input_commit = false;
+  const char* input = rime_api->get_input(session.session_id);
+  if (input)
+    session.commit_raw_input = input;
+  RIME_STRUCT(RimeContext, context);
+  if (!rime_api->get_context(session.session_id, &context))
+    return;
+  if (context.menu.num_candidates > 0) {
+    if (index < 0 && context.commit_text_preview && *context.commit_text_preview)
+      session.commit_candidates.emplace_back(context.commit_text_preview);
+    const int first = index < 0 ? 0 : index;
+    const int end = index < 0 ? context.menu.num_candidates : index + 1;
+    for (int i = first; i < end && i < context.menu.num_candidates; ++i) {
+      if (context.menu.candidates[i].text && *context.menu.candidates[i].text)
+        session.commit_candidates.emplace_back(context.menu.candidates[i].text);
+    }
+  }
+  rime_api->free_context(&context);
+}
+
 bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
   std::wstring body;
   body.reserve(4096);
@@ -811,14 +865,31 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
   if (rime_api->get_commit(session_id, &commit)) {
     actions.push_back("commit");
     const std::wstring committed = u8tow(commit.text);
-    // Count Unicode scalar values before IPC escaping. A surrogate pair is
-    // one character. Only this numeric result reaches the statistics store.
-    for (size_t i = 0; i < committed.size(); ++i) {
-      if (committed[i] >= 0xd800 && committed[i] <= 0xdbff &&
-          i + 1 < committed.size() && committed[i + 1] >= 0xdc00 &&
-          committed[i + 1] <= 0xdfff) ++i;
-      ++committed_characters;
+    // Match the submitted text to the candidates offered before confirmation.
+    // If punctuation also triggered a commit, only its candidate prefix counts.
+    const std::string submitted = commit.text ? commit.text : "";
+    size_t candidate_bytes = 0;
+    const bool raw_return_echo = session_status.raw_input_commit &&
+                                 session_status.commit_raw_input == submitted;
+    for (const auto& candidate : session_status.commit_candidates) {
+      if (!raw_return_echo && submitted.compare(0, candidate.size(), candidate) == 0)
+        candidate_bytes = (std::max)(candidate_bytes, candidate.size());
     }
+    // A table scheme can generate and confirm its only candidate inside the
+    // last code-key event, without ever exposing it in the previous menu.
+    // An existing non-ASCII composition followed by a code letter is the
+    // automatic-confirmation path. Raw input echoes are still excluded.
+    if (session_status.automatic_candidate_commit &&
+        submitted != session_status.commit_raw_input)
+      candidate_bytes = submitted.size();
+    if (candidate_bytes)
+      committed_characters = endfield::CountCommittedCharacters(
+          u8tow(submitted.substr(0, candidate_bytes)));
+    session_status.commit_candidates.clear();
+    session_status.commit_raw_input.clear();
+    session_status.candidate_commit_pending = false;
+    session_status.automatic_candidate_commit = false;
+    session_status.raw_input_commit = false;
     std::wstring commit_text_w = escape_string(committed);
     body.append(L"commit=").append(commit_text_w).append(L"\n");
     rime_api->free_commit(&commit);

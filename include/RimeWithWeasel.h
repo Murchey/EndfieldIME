@@ -32,6 +32,12 @@ struct SessionStatus {
   RimeStatus status;
   bool __synced;
   RimeSessionId session_id;
+  // Ephemeral candidate snapshots only. Never persisted or logged.
+  std::vector<std::string> commit_candidates;
+  std::string commit_raw_input;
+  bool candidate_commit_pending = false;
+  bool automatic_candidate_commit = false;
+  bool raw_input_commit = false;
 };
 typedef std::map<DWORD, SessionStatus> SessionStatusMap;
 typedef DWORD WeaselSessionId;
@@ -84,6 +90,7 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
                                 bool ignore_app_name = false);
   bool _ShowMessage(weasel::Context& ctx, weasel::Status& status);
   bool _Respond(WeaselSessionId ipc_id, EatLine eat);
+  void _CaptureCommitCandidates(WeaselSessionId ipc_id, int index = -1);
   void _ReadClientInfo(WeaselSessionId ipc_id, LPWSTR buffer);
   void _GetCandidateInfo(weasel::CandidateInfo& cinfo, RimeContext& ctx);
   void _GetStatus(weasel::Status& stat,

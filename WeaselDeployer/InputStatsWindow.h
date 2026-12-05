@@ -1247,9 +1247,9 @@ class StatsWindow {
                       : L"—",
         has_lifetime_ ? FormatPercent(lifetime_) : L"—",
     };
-    const wchar_t* labels[4] = {L"累计字符", L"峰值速度 字/分",
+    const wchar_t* labels[4] = {L"累计上屏字数", L"峰值速度 字/分",
                                 L"平均速度 字/分", L"删除占比"};
-    const wchar_t* notes[4] = {L"Unicode 标量计数", L"60 秒滚动窗口",
+    const wchar_t* notes[4] = {L"候选确认上屏", L"60 秒滚动窗口",
                                L"仅按活跃时长", L"退格 / 删除按键"};
     for (int index = 0; index < 4; ++index) {
       const int left = rect.left + column_width * index;
@@ -1302,7 +1302,7 @@ class StatsWindow {
             : L"—",
         has_today_ ? FormatPercent(today_summary_) : L"—",
     };
-    const wchar_t* labels[4] = {L"字符", L"峰值 字/分", L"均速 字/分",
+    const wchar_t* labels[4] = {L"上屏字数", L"峰值 字/分", L"均速 字/分",
                                 L"删除占比"};
     for (int index = 0; index < 4; ++index) {
       const int left = fields_left + field_width * index;
@@ -1359,7 +1359,7 @@ class StatsWindow {
                 header.bottom},
                palette_.ink2,
                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    DrawTextIn(dc, font_small_, L"字符",
+    DrawTextIn(dc, font_small_, L"上屏字数",
                {columns.date, header.top, columns.chars - S(10),
                 header.bottom},
                palette_.ink2,
@@ -1404,7 +1404,7 @@ class StatsWindow {
                    DT_END_ELLIPSIS);
     std::wstring message = status_;
     if (!unavailable_ && !missing_ && !error_)
-      message = L"完成输入后，按日期累计的字符、峰值速度与删除占比会显示在这里。";
+      message = L"候选确认上屏后，按日期累计的字数、峰值速度与删除占比会显示在这里。";
     DrawTextIn(dc, font_small_, message,
                {rect.left + S(34), rect.top + S(96), rect.right - S(24),
                 rect.bottom - S(16)},

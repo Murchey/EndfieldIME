@@ -20,8 +20,9 @@
 // ---------------------------------------------------------------------------
 // committed_characters
 //   Sum of the numeric character_count values supplied to RecordCommit. The
-//   caller counts Unicode scalar values (an astral character counts as one, not
-//   as a UTF-16 surrogate pair). No text is ever inspected by this core.
+//   caller supplies the number of visible characters confirmed from IME
+//   candidates. This core receives numbers only and never inspects text.
+//   Older persisted aggregates retain their original commit-count semantics.
 //
 // processed_keydowns
 //   Number of RecordKey calls. Each call represents one logical keydown that
@@ -778,7 +779,7 @@ class InputStatsStore {
   bool RecordKey(bool deletion, std::uint64_t tick_ms,
                  std::string_view local_day, std::uint64_t event_id = 0);
 
-  // Records one committed batch of character_count Unicode scalar values.
+  // Records one confirmed candidate batch containing character_count visible characters.
   // character_count == 0 is a no-op. event_id is optional (0 = never dedupe);
   // see RecordKey.
   bool RecordCommit(std::uint64_t character_count, std::uint64_t tick_ms,

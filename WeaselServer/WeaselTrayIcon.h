@@ -47,8 +47,8 @@ struct WeaselTrayIconState {
 
 class WeaselTrayIcon : public CSystemTray {
  public:
-  // The notification-area icon is always the brand IDI_WEASEL. This mode only
-  // selects visibility/maintenance behavior; it never swaps in state icons.
+  // The existing notification-area item reflects Chinese/English mode and
+  // shows the reload icon while the input service is under maintenance.
   enum WeaselTrayMode {
     INITIAL,
     ZHUNG,

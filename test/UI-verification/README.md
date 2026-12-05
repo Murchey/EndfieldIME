@@ -6,6 +6,7 @@
 & test/UI-verification/build.cmd
 & test/UI-verification/build-settings.cmd
 powershell -NoProfile -ExecutionPolicy Bypass -File test/UI-verification/test-settings-interactions.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File test/UI-verification/test-install-progress.ps1
 ```
 
 候选工具使用产品 Direct2D 渲染代码。可传入 `--dark`、`--horizontal`、`--font=14`、`--motion=0|1|2`。例如 `--motion=2 --capture=dist/ui-review/full` 记录入场关键帧，`--cancel-at=60` 模拟换选打断。取帧直接读取目标窗口。

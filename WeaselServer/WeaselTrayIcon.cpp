@@ -5,6 +5,8 @@
 // nasty
 #include <resource.h>
 
+static const UINT mode_icon[] = {IDI_ZH, IDI_ZH, IDI_EN, IDI_RELOAD};
+
 static const WCHAR* mode_label[] = {NULL, /*L"中文"*/ NULL, /*L"西文"*/ NULL,
                                     L"Under maintenance"};
 
@@ -18,8 +20,7 @@ void WeaselTrayIcon::CustomizeMenu(HMENU hMenu) {}
 
 BOOL WeaselTrayIcon::Create(HWND hTargetWnd) {
   HMODULE hModule = GetModuleHandle(NULL);
-  CIcon icon;
-  icon.LoadIconW(IDI_WEASEL);
+  HICON icon = LoadIconW(hModule, MAKEINTRESOURCEW(mode_icon[INITIAL]));
   BOOL bRet =
       CSystemTray::Create(hModule, NULL, WM_WEASEL_TRAY_NOTIFY,
                           get_weasel_ime_name().c_str(), icon, IDR_MENU_POPUP);
@@ -89,15 +90,16 @@ void WeaselTrayIcon::Refresh(const WeaselTrayIconState& state) {
   WeaselTrayMode mode = state.disabled     ? DISABLED
                         : state.ascii_mode ? ASCII
                                            : ZHUNG;
-  // The notification-area icon is always the EndfieldIME brand (IDI_WEASEL),
-  // irrespective of ASCII/full-shape state. Schema-provided .ico paths (the
-  // bundled Wubi schema ships a legacy wubi86_jidian.ico) are ignored. The
-  // restored en/zh/full/half/reload state resources belong to the language
-  // bar and the candidate inline status, not to the notification area.
+  // Use the original mode icons in the existing notification-area item.
+  // Schema-provided icon paths do not override Chinese/English status.
   if (mode != m_mode) {
     ShowIcon();
     m_mode = mode;
-    SetIcon(IDI_WEASEL);
+    // The shell wrapper keeps this handle to re-add the icon after Explorer
+    // restarts. A shared module resource stays valid for that lifetime.
+    if (HICON icon = LoadIconW(GetModuleHandleW(nullptr),
+                               MAKEINTRESOURCEW(mode_icon[mode])))
+      SetIcon(icon);
 
     if (mode_label[mode] && m_disabled == false) {
       CString info;

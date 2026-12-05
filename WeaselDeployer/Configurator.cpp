@@ -150,23 +150,63 @@ int Configurator::Run(bool installing, bool silent) {
     const INT_PTR picked =
         weasel::deployer::ShowEndfieldInstallPicker(nullptr, callbacks,
                                                     &selected);
-    if (picked == IDOK)
-      return selected.empty() ? UpdateWorkspace(false, false) : 0;
+    if (picked == IDOK && !selected.empty())
+      return 0;
+    if (picked == IDOK) {
+      // The picker accepted the installation without a usable schema (nothing
+      // was available to select). This deployment still gets the progress
+      // window, so the installer does not look stuck while Rime compiles.
+      const int deployed = weasel::deployer::RunWithDeployProgress(
+          nullptr, weasel::deployer::CurrentDeployProgressTheme(),
+          L"正在完成安装并部署输入方案",
+          [&](weasel::deployer::DeployProgressSession& session) {
+            if (UpdateWorkspace(false, false) != 0) {
+              session.Fail(L"部署未完成，输入服务可能尚未恢复。");
+              return 1;
+            }
+            return 0;
+          });
+      if (deployed != 0)
+        MessageBoxW(nullptr,
+                    L"安装已写入文件，但部署未完成；请从托盘菜单重新部署。",
+                    WEASEL_PRODUCT_NAME, MB_OK | MB_ICONWARNING);
+      return deployed;
+    }
 
     // The picker was skipped or could not open. Keep a resolvable selection,
     // migrate stale ids, and deploy anyway: the installer has already copied
     // files, so completing the installation is safer than leaving it half done.
-    bool applied = false;
-    std::wstring status;
+    // The same progress window covers this deployment, so a skipped selection
+    // does not look like a hung installer.
     std::wstring error;
-    if (!weasel::deployer::ReconcileSchemaSelection(callbacks, &applied,
-                                                    &status, &error)) {
-      if (!error.empty())
-        MessageBoxW(nullptr, error.c_str(), WEASEL_PRODUCT_NAME,
-                    MB_OK | MB_ICONWARNING);
+    const int deployed = weasel::deployer::RunWithDeployProgress(
+        nullptr, weasel::deployer::CurrentDeployProgressTheme(),
+        L"正在完成安装并部署输入方案",
+        [&](weasel::deployer::DeployProgressSession& session) {
+          bool applied = false;
+          std::wstring status;
+          if (!weasel::deployer::ReconcileSchemaSelection(callbacks, &applied,
+                                                          &status, &error)) {
+            session.Fail(error.empty() ? L"无法检查输入方案。" : error);
+            return 1;
+          }
+          if (applied)
+            return 0;
+          if (UpdateWorkspace(false, false) != 0) {
+            session.Fail(L"部署未完成，输入服务可能尚未恢复。");
+            return 1;
+          }
+          return 0;
+        });
+    if (deployed != 0) {
+      MessageBoxW(nullptr,
+                  error.empty()
+                      ? L"安装已写入文件，但部署未完成；请从托盘菜单重新部署。"
+                      : error.c_str(),
+                  WEASEL_PRODUCT_NAME, MB_OK | MB_ICONWARNING);
       return 1;
     }
-    return applied ? 0 : UpdateWorkspace(false, false);
+    return 0;
   }
 
   RimeModule* levers = rime_get_api()->find_module("levers");
@@ -421,6 +461,8 @@ bool DeployRimeWorkspace() {
 int RunManagementTransaction(const std::function<int()>& operation,
                              const std::function<void()>& rollback,
                              bool report_errors) {
+  weasel::deployer::ReportDeployStage(
+      weasel::deployer::DeployStage::Preparing);
   MaintenanceScope maintenance;
   if (!maintenance.ready())
     return 1;
@@ -428,6 +470,8 @@ int RunManagementTransaction(const std::function<int()>& operation,
   int result = 1;
   try {
     if (operation() == 0) {
+      weasel::deployer::ReportDeployStage(
+          weasel::deployer::DeployStage::Deploying);
       attempted_deploy = true;
       result = DeployRimeWorkspace() ? 0 : 1;
     }
@@ -443,11 +487,13 @@ int RunManagementTransaction(const std::function<int()>& operation,
       LOG(ERROR) << "EndfieldIME could not recover all configuration files.";
     }
   }
+  weasel::deployer::ReportDeployStage(
+      weasel::deployer::DeployStage::Resuming);
   const bool resumed = maintenance.Finish();
   if (!resumed && report_errors)
     MessageBoxW(nullptr, L"输入服务未确认恢复，请重新启动 EndfieldIME。",
                 WEASEL_PRODUCT_NAME, MB_OK | MB_ICONWARNING);
-  return result;
+  return resumed ? result : 1;
 }
 }  // namespace
 
@@ -566,14 +612,20 @@ int Configurator::UpdateWorkspace(bool report_errors, bool show_dialogs) {
     return 1;
   }
 
+  weasel::deployer::ReportDeployStage(
+      weasel::deployer::DeployStage::Preparing);
   weasel::Client client;
   if (client.Connect()) {
     LOG(INFO) << "Turning WeaselServer into maintenance mode.";
     client.StartMaintenance();
   }
 
+  weasel::deployer::ReportDeployStage(
+      weasel::deployer::DeployStage::Deploying);
   const bool deployed = DeployRimeWorkspace();
 
+  weasel::deployer::ReportDeployStage(
+      weasel::deployer::DeployStage::Resuming);
   CloseHandle(hMutex);  // release the marker before EndMaintenance.
   const bool resumed = !client.Connect() || client.EndMaintenance();
   if (!resumed && show_dialogs)
