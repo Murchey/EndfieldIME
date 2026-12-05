@@ -61,6 +61,10 @@ void WeaselServerApp::SetupMenuHandlers() {
   m_server.AddMenuHandler(ID_WEASELTRAY_DEPLOY,
                           std::bind(execute, dir / L"WeaselDeployer.exe",
                                     std::wstring(L"/deploy")));
+  m_server.AddMenuHandler(ID_WEASELTRAY_STATISTICS, [this, dir] {
+    m_handler->FlushInputStatistics();
+    return execute(dir / L"WeaselDeployer.exe", L"/statistics");
+  });
   m_server.AddMenuHandler(ID_WEASELTRAY_SETTINGS,
                           std::bind(execute, dir / L"WeaselDeployer.exe",
                                     std::wstring(L"/manage")));

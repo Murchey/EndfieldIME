@@ -76,8 +76,8 @@ are otherwise byte-for-byte upstream:
    Jidian table is not narrowed to its "常用" subset.
 4. **Canonical default** — `data/default.yaml` is a trimmed fork of the
    upstream default. It lists only the nine intended schemes, sets
-   `config_version: '2026-12-05'` so it supersedes older shared defaults, and
-   binds `F4` as the only switcher hotkey.
+   `config_version: '2026-12-05'` so it supersedes older shared defaults, sets
+   the default candidate page size to `7`, and binds `F4` as the only switcher hotkey.
 5. **Custom phrase seed** — `data/custom_phrase_double.txt` is an empty,
    commented stabledb seed because upstream double-pinyin schemas expect that
    file to exist. It contains no additional vocabulary.

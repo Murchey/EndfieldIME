@@ -190,7 +190,7 @@ int wmain(int argc, wchar_t** argv) {
       *count = value;
       return 0;
     };
-    // Each case starts from a clean appearance file. The value 5 is the base
+    // Each case starts from a clean appearance file. The value 7 is the base
     // page size shipped in default.yaml, which must be inherited again when
     // this product never replaced an existing patch.
     struct Case { int previous; bool quoted; };
@@ -244,7 +244,7 @@ int wmain(int argc, wchar_t** argv) {
                   << " applied=" << after.page_size_applied << "\n";
         return 39;
       }
-      const int expected = current.previous >= 0 ? current.previous : 5;
+      const int expected = current.previous >= 0 ? current.previous : 7;
       deployed = deploy_page_size(&count, &alternative);
       if (deployed == 1) return 32;
       if (deployed == 2) return 33;

@@ -444,9 +444,7 @@ BOOL WeaselPanel::Create(HWND parent, bool preview_mode) {
   if (IsLoaderLockHeld())
     return FALSE;
   D2D::ReleaseDeferred();
-  if (_IsOwnWindow(m_hWnd))
-    return TRUE;
-  if (m_hWnd) {
+  if (m_hWnd && !_IsOwnWindow(m_hWnd)) {
     // The owner window destroyed this popup (or the handle was recycled).
     // Clear the stale state so a fresh popup can be created for the next
     // composition instead of failing every later Create().
@@ -456,6 +454,23 @@ BOOL WeaselPanel::Create(HWND parent, bool preview_mode) {
     m_refreshPending = false;
     m_revealArmed = m_revealShown = m_revealActive = false;
     m_lastWindowWidth = m_lastWindowHeight = -1;
+  } else if (m_hWnd) {
+    // The host window changed. Re-own the popup to the current host; a stale
+    // owner would otherwise keep receiving activation for the popup and can
+    // pull a full-screen host out of the foreground.
+    if (parent != m_parent) {
+      SetWindowLongPtrW(m_hWnd, GWLP_HWNDPARENT,
+                        reinterpret_cast<LONG_PTR>(parent));
+      m_parent = parent;
+      // Reassert the existing topmost band on the new owner without ever
+      // activating the popup or its owner.
+      const bool is_topmost =
+          (GetWindowLongPtrW(m_hWnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+      SetWindowPos(m_hWnd, is_topmost ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE |
+                       SWP_NOOWNERZORDER);
+    }
+    return TRUE;
   }
   m_parent = parent;
   m_preview_mode = preview_mode;
@@ -1217,8 +1232,13 @@ void WeaselPanel::_Reposition(bool adj) {
   if (y < rcWorkArea.top)
     y = rcWorkArea.top;
   m_inputPos.bottom = y;
-  SetWindowPos(m_hWnd, HWND_TOPMOST, x, y, 0, 0,
-               SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
+  // Never promote a window that was not created topmost (notably the
+  // embedded settings preview) and never activate while changing z-order.
+  const bool topmost =
+      !m_preview_mode &&
+      (GetWindowLongPtrW(m_hWnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+  SetWindowPos(m_hWnd, topmost ? HWND_TOPMOST : HWND_TOP, x, y, 0, 0,
+               SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOOWNERZORDER);
 }
 
 static HBITMAP CopyDCToBitmap(HDC hDC, LPRECT lpRect) {

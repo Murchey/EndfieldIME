@@ -79,6 +79,8 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
   // for CCandidateList::Destroy(), when inputing app exit
   void _DisposeUIWindowAll();
   void _MakeUIWindow();
+  // Re-own the live popup to the current active host when it changed.
+  void _UpdateOwner();
 
   std::unique_ptr<weasel::UI> _ui;
   DWORD _cRef;

@@ -7,6 +7,7 @@
 #include <vector>
 #include "WeaselDeployer.h"
 #include "Configurator.h"
+#include "InputStatsWindow.h"
 #include <ShellScalingApi.h>
 
 CAppModule _Module;
@@ -103,11 +104,24 @@ int wmain(int argc, wchar_t* argv[]) {
   CreateDirectory(WeaselUserDataPath().c_str(), NULL);
 
   int ret = 0;
-  HANDLE hMutex = CreateMutex(NULL, TRUE, WEASEL_DEPLOYER_EXCLUSIVE_MUTEX);
+  const bool statistics = argc == 2 && IsOption(argv[1], L"/statistics");
+  HANDLE hMutex = CreateMutex(NULL, TRUE, statistics ? L"EndfieldIMEStatisticsWindow"
+                                                     : WEASEL_DEPLOYER_EXCLUSIVE_MUTEX);
   if (!hMutex) {
     ret = 1;
   } else if (GetLastError() == ERROR_ALREADY_EXISTS) {
-    ret = 1;
+    // A second user-initiated settings request restores the existing window.
+    HWND existing = FindWindowW(L"#32770", statistics ? L"EndfieldIME | 输入统计"
+                                                       : L"EndfieldIME | 设置");
+    if (existing && (statistics || argc == 1 || IsOption(argv[1], L"/manage") ||
+                     IsOption(argv[1], L"/appearance") || IsOption(argv[1], L"/dict"))) {
+      DWORD process = 0;
+      GetWindowThreadProcessId(existing, &process);
+      AllowSetForegroundWindow(process);
+      PostMessageW(existing, WM_APP + 143, 0, 0);
+    } else {
+      ret = 1;
+    }
   } else {
     ret = Run(argc, argv);
   }
@@ -131,6 +145,11 @@ static int Run(int argc, wchar_t* argv[]) {
       (IsOption(args.front(), L"/?") || IsOption(args.front(), L"/help"))) {
     return ShowHelp();
   }
+
+  // Statistics reads the user profile without taking the maintenance lock
+  // or opening a Rime workspace. Input can continue while the window is open.
+  if (args.size() == 1 && IsOption(args.front(), L"/statistics"))
+    return weasel::deployer::ShowInputStatsWindow(WeaselUserDataPath());
 
   Configurator configurator;
   configurator.Initialize();

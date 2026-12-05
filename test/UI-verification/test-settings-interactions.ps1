@@ -10,6 +10,8 @@ public static class EFInteractions {
  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+ [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+ [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int command);
  [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h,int id);
  public static IntPtr Find(uint pid,string text,IntPtr parent) {
    IntPtr result=IntPtr.Zero;
@@ -43,6 +45,12 @@ function Click-Label($state,$text){
 $env:ENDFIELD_SETTINGS_THEME='light';$env:ENDFIELD_SETTINGS_PAGE='appearance'
 $state=Open-TestWindow
 try {
+ [void][EFInteractions]::ShowWindow($state.Window,6)
+ if(-not [EFInteractions]::IsIconic($state.Window)){throw "Settings did not minimize for the activation test"}
+ [void][EFInteractions]::PostMessage($state.Window,0x808f,[IntPtr]::Zero,[IntPtr]::Zero)
+ Start-Sleep -Milliseconds 100
+ if([EFInteractions]::IsIconic($state.Window) -or -not [EFInteractions]::IsWindowVisible($state.Window)){throw "Repeated settings request did not restore the window"}
+ "PASS explicit settings request restores a minimized window"
  $off=Click-Label $state '关闭'
  $checked=[EFInteractions]::SendMessage($off,0xF0,[IntPtr]::Zero,[IntPtr]::Zero)
  if($checked.ToInt32() -ne 1){throw 'Off segment did not select'}

@@ -49,16 +49,16 @@ struct EndfieldAppearance {
   // Product-wide inline preedit, off by default. Enabling it turns on the real
   // Rime option and the TSF composition path; app_options still win and
   // password fields are suppressed by the client.
-  bool inline_preedit = false;
+  bool inline_preedit = true;
   // Highlight the current candidate with text color only: no background plate,
   // no border and no mark. The choice is encoded in the existing serialized
   // UIStyle color fields below, so the wire format and renderer stay unchanged.
-  bool text_only_highlight = false;
+  bool text_only_highlight = true;
   // 0xRRGGBB accent used by text_only_highlight. Zero means transparent.
   int highlight_rgb = kEndfieldHighlightRgb;
   // Rime menu/page_size patch: 0 follows the deployed configuration (no patch),
   // 1..9 writes patch/menu/page_size into default.custom.yaml.
-  int candidate_count = kEndfieldCandidateCountInherit;
+  int candidate_count = 7;
   // Internal bookkeeping for that patch, never shown by a settings surface:
   // which value this product wrote and which user-authored value it replaced.
   // A count of 0 restores the captured value (or removes only our own key) so
@@ -119,7 +119,7 @@ inline EndfieldAppearance ReadEndfieldAppearance(std::istream& in) {
   std::istringstream lines(
       std::string(payload, static_cast<size_t>(in.gcount())));
   EndfieldAppearance p;
-  int version = 0, contours = 1, inline_preedit = 0, text_only_highlight = 0;
+  int version = 0, contours = 1, inline_preedit = 1, text_only_highlight = 1;
   unsigned seen = 0;
   // New keys are optional so files written by older builds keep their former
   // meaning; old builds ignore these keys in the same way.

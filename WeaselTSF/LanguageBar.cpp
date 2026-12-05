@@ -191,8 +191,9 @@ STDMETHODIMP CLangBarItemButton::OnMenuSelect(UINT wID) {
 }
 
 STDMETHODIMP CLangBarItemButton::GetIcon(HICON* phIcon) {
-  // The language bar always uses the EndfieldIME brand state icons. Schema
-  // icon files (e.g. the legacy wubi86_jidian.ico) no longer override them.
+  // The language bar follows the IME state using the restored original
+  // Chinese/English state resources. Schema icon files (e.g. the legacy
+  // wubi86_jidian.ico) are deliberately ignored.
   const UINT id = ascii_mode ? IDI_EN : IDI_ZH;
   *phIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(id), IMAGE_ICON,
                               GetSystemMetrics(SM_CXSMICON),

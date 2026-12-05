@@ -2,6 +2,7 @@
 #include <WeaselIPC.h>
 #include <WeaselUI.h>
 #include <EndfieldAppearance.h>
+#include <EndfieldInputStatsRecorder.h>
 #include <map>
 #include <string>
 #include <mutex>
@@ -71,6 +72,7 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
   virtual void UpdateColorTheme(BOOL darkMode);
 
   void OnUpdateUI(std::function<void()> const& cb);
+  bool FlushInputStatistics();
 
  private:
   void _Setup();
@@ -110,6 +112,7 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
   std::string m_last_app_name;
   weasel::UIStyle m_base_style;
   weasel::EndfieldAppearance m_appearance;
+  std::unique_ptr<weasel::endfield::InputStatsRecorder> m_input_stats;
   std::map<std::string, bool> m_show_notifications;
   std::map<std::string, bool> m_show_notifications_base;
   std::function<void()> _UpdateUICallback;

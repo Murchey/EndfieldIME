@@ -106,8 +106,14 @@ void RimeWithWeaselHandler::Initialize() {
     return;
   }
 
+  if (!m_input_stats)
+    m_input_stats = std::make_unique<endfield::InputStatsRecorder>(WeaselUserDataPath());
+
   LOG(INFO) << "Initializing la rime.";
   LOG(INFO) << "calling rime_api->initialize";
+  // Maintenance may have relocated the user directory. Reload traits before
+  // initializing so Rime and aggregate statistics resume from the same path.
+  _Setup();
   rime_api->initialize(NULL);
   LOG(INFO) << "starting Rime maintenance";
   if (rime_api->start_maintenance(/*full_check = */ False)) {
@@ -152,7 +158,12 @@ void RimeWithWeaselHandler::Initialize() {
   m_last_schema_id.clear();
 }
 
+bool RimeWithWeaselHandler::FlushInputStatistics() {
+  return !m_input_stats || m_input_stats->Flush();
+}
+
 void RimeWithWeaselHandler::Finalize() {
+  m_input_stats.reset();
   m_active_session = 0;
   m_disabled = true;
   m_session_status_map.clear();
@@ -292,13 +303,18 @@ void RimeWithWeaselHandler::UpdateColorTheme(BOOL darkMode) {
 BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
                                             WeaselSessionId ipc_id,
                                             EatLine eat) {
-  DLOG(INFO) << "Process key event: keycode = " << keyEvent.keycode
-             << ", mask = " << keyEvent.mask << ", ipc_id = " << ipc_id;
+  // Do not log individual keys. Statistics records aggregate counts only.
   if (m_disabled)
     return FALSE;
   RimeSessionId session_id = to_session_id(ipc_id);
   Bool handled = rime_api->process_key(session_id, keyEvent.keycode,
                                        expand_ibus_modifier(keyEvent.mask));
+  const bool deletion = keyEvent.keycode == ibus::Keycode::BackSpace ||
+                        keyEvent.keycode == ibus::Keycode::Delete;
+  // Count deletion even when Rime passes it through to erase already committed
+  // text. No application text is inspected to determine the deletion count.
+  if ((handled || deletion) && !(keyEvent.mask & ibus::Modifier::RELEASE_MASK) && m_input_stats)
+    m_input_stats->Key(deletion);
   // vim_mode when keydown only
   if (!handled && !(keyEvent.mask & ibus::Modifier::RELEASE_MASK)) {
     bool isVimBackInCommandMode =
@@ -790,10 +806,20 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
 
   SessionStatus& session_status = get_session_status(ipc_id);
   RimeSessionId session_id = session_status.session_id;
+  std::uint64_t committed_characters = 0;
   RIME_STRUCT(RimeCommit, commit);
   if (rime_api->get_commit(session_id, &commit)) {
     actions.push_back("commit");
-    std::wstring commit_text_w = escape_string(u8tow(commit.text));
+    const std::wstring committed = u8tow(commit.text);
+    // Count Unicode scalar values before IPC escaping. A surrogate pair is
+    // one character. Only this numeric result reaches the statistics store.
+    for (size_t i = 0; i < committed.size(); ++i) {
+      if (committed[i] >= 0xd800 && committed[i] <= 0xdbff &&
+          i + 1 < committed.size() && committed[i + 1] >= 0xdc00 &&
+          committed[i + 1] <= 0xdfff) ++i;
+      ++committed_characters;
+    }
+    std::wstring commit_text_w = escape_string(committed);
     body.append(L"commit=").append(commit_text_w).append(L"\n");
     rime_api->free_commit(&commit);
   }
@@ -986,6 +1012,8 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
   if (!eat(body))
     return false;
 
+  if (committed_characters && m_input_stats)
+    m_input_stats->Commit(committed_characters);
   return true;
 }
 

@@ -48,6 +48,7 @@ constexpr int kMinWidth = 1000;
 constexpr int kMinHeight = 660;
 constexpr int kNavWidth = 248;
 constexpr int kAlways = 99;
+constexpr UINT kActivateSettings = WM_APP + 143;
 
 enum : int {
   kNavFirst = 3001,
@@ -272,6 +273,12 @@ class SettingsWindow {
     if (!self)
       return FALSE;
     switch (message) {
+      case kActivateSettings:
+        ShowWindow(dialog, IsIconic(dialog) ? SW_RESTORE : SW_SHOW);
+        SetWindowPos(dialog, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        SetForegroundWindow(dialog);
+        self->SetFocusForPage();
+        return TRUE;
       case WM_COMMAND:
         return self->OnCommand(LOWORD(wparam), HIWORD(wparam));
       case WM_PAINT:
@@ -602,6 +609,13 @@ void SettingsWindow::Init() {
   ApplyListTheme();
   Layout();
   SetWindowTextW(dialog_, Title());
+  const auto module = GetModuleHandleW(nullptr);
+  SendMessageW(dialog_, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(
+      LoadImageW(module, MAKEINTRESOURCEW(IDI_DEPLOY), IMAGE_ICON,
+                 GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED)));
+  SendMessageW(dialog_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(
+      LoadImageW(module, MAKEINTRESOURCEW(IDI_DEPLOY), IMAGE_ICON,
+                 GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED)));
 
   if (!install_picker_) {
     preview_ = std::make_unique<weasel::UI>();
@@ -637,6 +651,7 @@ void SettingsWindow::Init() {
   ShowForPage();
   SwitchPage(page_);
   SetFocusForPage();
+  PostMessageW(dialog_, kActivateSettings, 0, 0);
 }
 
 void SettingsWindow::OnDestroy() {
@@ -1573,7 +1588,7 @@ void SettingsWindow::UpdatePreview() {
   auto& candidates = preview_->ctx().cinfo;
   constexpr const wchar_t* examples[] = {
       L"终末地", L"候选", L"界面", L"设计", L"字体", L"文字", L"输入", L"方案", L"预览"};
-  const size_t count = appearance_.candidate_count ? appearance_.candidate_count : 4;
+  const size_t count = appearance_.candidate_count ? appearance_.candidate_count : 7;
   candidates.candies.clear();
   candidates.labels.clear();
   candidates.comments.clear();

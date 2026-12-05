@@ -134,6 +134,8 @@ void FillBaseStyle(UIStyle& s, bool inline_preedit, bool contours, int motion,
   s.client_caps = inline_preedit ? INLINE_PREEDIT_CAPABLE : 0;
   EndfieldAppearance p;
   p.theme = 1;
+  p.inline_preedit = inline_preedit;
+  p.text_only_highlight = false;
   p.color_mode = dark ? 2 : 1;
   p.font_point = 14;
   p.layout = UIStyle::LAYOUT_VERTICAL;
@@ -374,6 +376,8 @@ void TestRevealLifecycle() {
   {
     EndfieldAppearance p;
     p.theme = 1;
+    p.inline_preedit = style.inline_preedit;
+    p.text_only_highlight = style.endfield_text_only_highlight;
     p.color_mode = 1;
     p.font_point = 14;
     p.layout = UIStyle::LAYOUT_VERTICAL;
@@ -646,6 +650,8 @@ void TestStyleOnlyRepaint() {
   {
     EndfieldAppearance p;
     p.theme = 1;
+    p.inline_preedit = dark.inline_preedit;
+    p.text_only_highlight = dark.endfield_text_only_highlight;
     p.color_mode = 1;
     p.font_point = 14;
     p.layout = UIStyle::LAYOUT_VERTICAL;

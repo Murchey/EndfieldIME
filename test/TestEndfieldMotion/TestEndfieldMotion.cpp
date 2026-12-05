@@ -162,6 +162,14 @@ void TestAppearanceFileDefaults() {
   CHECK_EQ(defaults.color_mode, 2);
   CHECK_EQ(defaults.layout, weasel::UIStyle::LAYOUT_HORIZONTAL);
   CHECK(defaults.contours);
+  CHECK(defaults.inline_preedit);
+  CHECK(defaults.text_only_highlight);
+  CHECK_EQ(defaults.candidate_count, 7);
+  const auto explicitly_off = ParseAppearance(
+      "version: 1\ninline_preedit: 0\ntext_only_highlight: 0\ncandidate_count: 0\n");
+  CHECK(!explicitly_off.inline_preedit);
+  CHECK(!explicitly_off.text_only_highlight);
+  CHECK_EQ(explicitly_off.candidate_count, 0);
 
   // File written before the motion key existed, legacy contours included.
   const auto old = ParseAppearance(

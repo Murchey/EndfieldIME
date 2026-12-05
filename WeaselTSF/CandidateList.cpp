@@ -215,6 +215,12 @@ bool CCandidateList::_ApplyStyle() {
 
 void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
   const bool style_applied = _ApplyStyle();
+  // The host can replace its window while the UI element is alive (a game
+  // switching between windowed and full screen is the common case). Keep the
+  // owned popup attached to the window that is actually receiving input so a
+  // stale owner cannot be activated behind the host.
+  if (_uiStarted && _ui && _ui->hwnd())
+    _UpdateOwner();
   // Evaluate the capability and content against the style the panel will use,
   // not the one captured when the UI element started.
   if (_ui->style().inline_preedit) {
@@ -401,6 +407,17 @@ void CCandidateList::_DisposeUIWindowAll() {
 void CCandidateList::_MakeUIWindow() {
   HWND p = _GetActiveWnd();
   _ui->Create(p);
+}
+
+void CCandidateList::_UpdateOwner() {
+  if (!_ui || !_ui->hwnd())
+    return;
+  HWND active = _GetActiveWnd();
+  if (!active || active == _ui->hwnd())
+    return;
+  // Create() re-owns the live popup when the parent changed and keeps the
+  // no-activate topmost band; it is a no-op when the owner is unchanged.
+  _ui->Create(active);
 }
 
 void WeaselTSF::_UpdateUI(const Context& ctx, const Status& status) {
