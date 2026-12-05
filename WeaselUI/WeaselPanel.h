@@ -22,6 +22,9 @@ class WeaselPanel {
   }
   void MoveTo(RECT rc);
   void Refresh();
+  // End an in-flight entry reveal because the displayed content changed
+  // (typing, paging, selection). Position/layout/theme refreshes keep it.
+  void FinishRevealForContentChange();
   void RepositionPreview();
 
   BOOL IsWindow() const;
@@ -71,6 +74,9 @@ class WeaselPanel {
 
   void DoPaint(HDC print_target = nullptr);
   void OnDestroy();
+  // True only for a live HWND that still carries this panel as GWLP_USERDATA.
+  // A recycled handle must never be mistaken for our popup.
+  bool _IsOwnWindow(HWND hwnd) const;
   HRESULT OnScroll(UINT uMsg, WPARAM wParam, LPARAM lParam);
   LRESULT OnMouseMove(UINT uMsg, WPARAM wParam, LPARAM lParam);
   LRESULT OnMouseActive(UINT uMsg, WPARAM wParam, LPARAM lParam);
@@ -146,5 +152,10 @@ class WeaselPanel {
  public:
   void ShowWithTimeout(size_t millisec);
   bool IsCountingDown() const;
+  // Read-only reveal state, used by the native verification harness.
+  bool IsRevealActive() const { return m_revealActive; }
+  bool IsRevealArmed() const { return m_revealArmed; }
+  bool IsRevealShown() const { return m_revealShown; }
+  int RevealDuration() const { return m_revealDuration; }
 };
 }  // namespace weasel

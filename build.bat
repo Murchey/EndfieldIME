@@ -175,19 +175,19 @@ if %build_rime% == 1 (
 
 rem -------------------------------------------------------------------------
 if %build_weasel% == 1 (
-  if not exist output\data\essay.txt (
+  if not exist output\bundled-data\bundle.sha256 (
     set build_data=1
   )
   if not exist output\data\opencc\TSCharacters.ocd* (
     set build_opencc=1
   )
 )
-if %build_data% == 1 (
-  call :build_data
-  if errorlevel 1 exit /b 1
-)
 if %build_opencc% == 1 (
   call :build_opencc_data
+  if errorlevel 1 exit /b 1
+)
+if %build_data% == 1 (
+  call :build_data
   if errorlevel 1 exit /b 1
 )
 
@@ -234,6 +234,8 @@ if %build_arm64% == 1 (
 )
 
 if %build_installer% == 1 (
+  call :build_data
+  if errorlevel 1 exit /b 1
   "%ProgramFiles(x86)%"\NSIS\Bin\makensis.exe ^
   /DWEASEL_VERSION=%WEASEL_VERSION% ^
   /DWEASEL_BUILD=%WEASEL_BUILD% ^
@@ -303,10 +305,7 @@ rem ---------------------------------------------------------------------------
   if errorlevel 1 goto error
   copy "%WEASEL_ROOT%\plum\rime-install.bat" output\
   if errorlevel 1 goto error
-  set plum_dir=plum
-  set rime_dir=output/data
-  set WSLENV=plum_dir:rime_dir
-  bash plum/rime-install %WEASEL_BUNDLED_RECIPES%
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%WEASEL_ROOT%\scripts\release\Stage-BundledSchemas.ps1"
   if errorlevel 1 goto error
   exit /b
 

@@ -4,6 +4,10 @@
 #include "CandidateList.h"
 #include <KeyEvent.h>
 #include <math.h>
+// Panel-visible style difference; UIStyle::operator!= omits the appearance
+// overlay so it cannot be used on its own. WeaselTSF already depends on
+// WeaselUI.
+#include "../WeaselUI/EndfieldMotion.h"
 
 using namespace std;
 using namespace weasel;
@@ -198,17 +202,43 @@ STDMETHODIMP CCandidateList::FinalizeExactCompositionString() {
   return E_NOTIMPL;
 }
 
+bool CCandidateList::_ApplyStyle() {
+  // _style is what the server response parser writes (style() above); the
+  // live panel only ever reads _ui->style(). Without this hand-off a theme,
+  // schema or appearance update stays invisible for the rest of a long
+  // composition, including auto-committed/top-word sequences that restart
+  // StartComposition without ending the UI element. The helper also
+  // normalizes client-only capability bits and sees the appearance overlay,
+  // which UIStyle::operator!= omits.
+  return weasel::ApplyPanelStyle(_ui->style(), _style);
+}
+
 void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
+  const bool style_applied = _ApplyStyle();
+  // Evaluate the capability and content against the style the panel will use,
+  // not the one captured when the UI element started.
   if (_ui->style().inline_preedit) {
     _ui->style().client_caps |= weasel::INLINE_PREEDIT_CAPABLE;
   } else {
     _ui->style().client_caps &= ~weasel::INLINE_PREEDIT_CAPABLE;
   }
+  // Status has operator== only; Context has operator!=. This only decides
+  // whether UI::Update will refresh by itself; reveal cancellation is decided
+  // inside UI::Update from the semantic Context change.
+  const bool update_will_refresh =
+      (_ui->ctx() != ctx || !(_ui->status() == status));
 
   /// In UWP, candidate window will only be shown
   /// if it is owned by active view window
   //_UpdateOwner();
+  // UI::Update ends an active entry reveal only for a semantic content change
+  // (typing, paging, selection); a same-content style refresh keeps it.
   _ui->Update(ctx, status);
+  if (style_applied && !update_will_refresh) {
+    // Pure theme/appearance hand-off: no new content, but the visible palette
+    // and motion input changed, so repaint even though Update early-returned.
+    _ui->Refresh();
+  }
   if (_uiStarted)
     _UpdateUIElement();
 
@@ -219,7 +249,9 @@ void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
 }
 
 void CCandidateList::UpdateStyle(const UIStyle& sty) {
-  _ui->style() = sty;
+  _style = sty;
+  if (_ApplyStyle())
+    _ui->Refresh();
 }
 
 void CCandidateList::UpdateInputPosition(RECT const& rc) {
@@ -310,8 +342,13 @@ void CCandidateList::StartUI() {
     return;
   _uiStarted = true;
   // pUIElementMgr->UpdateUIElement(uiid);
+  // Keep the live style current even when this application drives its own
+  // candidate UI (_pbShow false); the next UpdateUI may still need it. The
+  // capability bit is client-local and derived from inline_preedit.
+  _ui->style() = _style;
+  _ui->style().client_caps =
+      _ui->style().inline_preedit ? weasel::INLINE_PREEDIT_CAPABLE : 0;
   if (_pbShow) {
-    _ui->style() = _style;
     _MakeUIWindow();
     if (!_ui_warmed_up && _ui->hwnd() != nullptr) {
       // Warm up render resources before first visible paint in TSF path.

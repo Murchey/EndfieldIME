@@ -1,0 +1,3 @@
+# Preserve the pinned upstream bytes used by schemas/SHA256SUMS.
+schemas/data/** -text
+schemas/SHA256SUMS text eol=lf

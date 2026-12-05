@@ -13,8 +13,6 @@ WeaselTrayIcon::WeaselTrayIcon(weasel::UI& ui)
     : m_style(ui.style()),
       m_status(ui.status()),
       m_mode(INITIAL),
-      m_schema_zhung_icon(),
-      m_schema_ascii_icon(),
       m_disabled(false) {}
 
 void WeaselTrayIcon::CustomizeMenu(HMENU hMenu) {}
@@ -92,33 +90,13 @@ void WeaselTrayIcon::Refresh(const WeaselTrayIconState& state) {
   WeaselTrayMode mode = state.disabled     ? DISABLED
                         : state.ascii_mode ? ASCII
                                            : ZHUNG;
-  /* change icon, when
-          1,mode changed
-          2,icon changed
-          3,both m_schema_zhung_icon and state.current_zhung_icon empty(for
-     initialize) 4,both m_schema_ascii_icon and state.current_ascii_icon
-     empty(for initialize)
-  */
-  if (mode != m_mode || m_schema_zhung_icon != state.current_zhung_icon ||
-      (m_schema_zhung_icon.empty() && state.current_zhung_icon.empty()) ||
-      m_schema_ascii_icon != state.current_ascii_icon ||
-      (m_schema_ascii_icon.empty() && state.current_ascii_icon.empty())) {
+  // Only the brand state icon is ever shown. Schema-provided .ico paths
+  // (the bundled Wubi schema ships a legacy wubi86_jidian.ico) are ignored:
+  // EndfieldIME branding wins in the notification area.
+  if (mode != m_mode) {
     ShowIcon();
     m_mode = mode;
-    m_schema_zhung_icon = state.current_zhung_icon;
-    m_schema_ascii_icon = state.current_ascii_icon;
-    if (mode == ASCII) {
-      if (m_schema_ascii_icon.empty())
-        SetIcon(mode_icon[mode]);
-      else
-        SetIcon(m_schema_ascii_icon.c_str());
-    } else if (mode == ZHUNG) {
-      if (m_schema_zhung_icon.empty())
-        SetIcon(mode_icon[mode]);
-      else
-        SetIcon(m_schema_zhung_icon.c_str());
-    } else
-      SetIcon(mode_icon[mode]);
+    SetIcon(mode_icon[mode]);
 
     if (mode_label[mode] && m_disabled == false) {
       CString info;

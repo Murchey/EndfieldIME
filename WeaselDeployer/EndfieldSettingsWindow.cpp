@@ -4,6 +4,7 @@
 #include "ManagementService.h"
 
 #include <EndfieldAppearance.h>
+#include <EndfieldCandidateFont.h>
 #include <WeaselConstants.h>
 #include <WeaselUI.h>
 #include <WeaselUtility.h>
@@ -15,6 +16,7 @@
 #include "resource.h"
 
 #include <commctrl.h>
+#include <commdlg.h>
 #include <uxtheme.h>
 #include <windowsx.h>
 
@@ -25,10 +27,12 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #pragma comment(lib, "comctl32.lib")
+#pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "uxtheme.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "shell32.lib")
@@ -37,6 +41,7 @@ namespace weasel::deployer {
 namespace {
 
 constexpr wchar_t kWindowTitle[] = L"EndfieldIME | 设置";
+constexpr wchar_t kInstallTitle[] = L"EndfieldIME | 安装输入方案";
 constexpr int kBaseWidth = 1120;
 constexpr int kBaseHeight = 720;
 constexpr int kMinWidth = 1000;
@@ -46,7 +51,7 @@ constexpr int kAlways = 99;
 
 enum : int {
   kNavFirst = 3001,
-  kNavLast = kNavFirst + 4,
+  kNavLast = kNavFirst + static_cast<int>(SettingsPage::Personalization),
 
   kThemeEndfield = 3020,
   kThemeClassic,
@@ -100,6 +105,15 @@ enum : int {
   kClassicSettings = 3400,
   kOpenDataFolder,
   kFontLicense,
+  kChangeDataFolder,
+
+  kInlinePreedit = 3500,
+  kTextHighlight,
+  kHighlightColor,
+  kCandidateCount,
+  kImportCandidateFont,
+  kResetCandidateFont,
+  kSavePersonalization,
 };
 
 struct NavDef {
@@ -114,14 +128,15 @@ constexpr NavDef kNavs[] = {
     {L"03", L"DICTIONARY", L"用户词典"},
     {L"04", L"BACKUP", L"备份与恢复"},
     {L"05", L"ADVANCED", L"高级与兼容"},
+    {L"06", L"PERSONALIZATION", L"输入与候选"},
 };
 
 constexpr const wchar_t* kPageEnglish[] = {L"APPEARANCE", L"SCHEMAS",
                                            L"DICTIONARY", L"BACKUP",
-                                           L"ADVANCED"};
+                                           L"ADVANCED", L"PERSONALIZATION"};
 constexpr const wchar_t* kPageChinese[] = {L"外观与动效", L"方案与导入",
                                            L"用户词典", L"备份与恢复",
-                                           L"高级与兼容"};
+                                           L"高级与兼容", L"输入与候选"};
 
 struct Palette {
   COLORREF paper = RGB(0xf4, 0xf4, 0xf2);
@@ -192,8 +207,14 @@ class SettingsWindow {
  public:
   SettingsWindow(HWND owner,
                  const ManagementCenterCallbacks& callbacks,
-                 SettingsPage initial)
-      : owner_(owner), callbacks_(callbacks), page_(initial) {}
+                 SettingsPage initial,
+                 bool install_picker = false,
+                 std::vector<std::string>* install_selection = nullptr)
+      : owner_(owner),
+        callbacks_(callbacks),
+        page_(initial),
+        install_picker_(install_picker),
+        install_selection_(install_selection) {}
   ~SettingsWindow() {
     preview_.reset();
     DestroyFonts();
@@ -222,6 +243,17 @@ class SettingsWindow {
                                          LPARAM lparam,
                                          UINT_PTR id,
                                          DWORD_PTR ref);
+
+  static LRESULT CALLBACK ListSubclass(HWND window,
+                                       UINT message,
+                                       WPARAM wparam,
+                                       LPARAM lparam,
+                                       UINT_PTR id,
+                                       DWORD_PTR ref);
+
+  const wchar_t* Title() const {
+    return install_picker_ ? kInstallTitle : kWindowTitle;
+  }
 
   static INT_PTR CALLBACK Proc(HWND dialog,
                                UINT message,
@@ -310,7 +342,7 @@ class SettingsWindow {
     std::memcpy(template_.data(), &dialog, sizeof(dialog));
     AppendWord(template_, 0);
     AppendWord(template_, 0);
-    AppendWide(template_, kWindowTitle);
+    AppendWide(template_, Title());
     AppendWord(template_, 9);
     AppendWide(template_, L"Microsoft YaHei UI");
   }
@@ -320,6 +352,10 @@ class SettingsWindow {
   void RequestClose();
   void OnPaint();
   void Layout();
+  void LayoutInstallPicker(const RECT& content);
+  void DrawInstallPicker(HDC dc, const RECT& content);
+  void ToggleSchemaSelection(int index);
+  void OnSchemaListClick(HWND list, LPARAM lparam);
   void OnSize();
   void PositionPreview();
   void OnMinMaxInfo(MINMAXINFO* info);
@@ -367,6 +403,9 @@ class SettingsWindow {
   void ResetDraft();
   void UpdatePreview();
   void SaveAppearance();
+  void PickHighlightColor();
+  void ChangeCandidateFont(bool restore);
+  void LoadCandidateFontLabel();
 
   void ReloadSchemas();
   void PopulateSchemas();
@@ -392,6 +431,7 @@ class SettingsWindow {
 
   void OpenClassicSettings();
   void OpenDataFolder();
+  void ChangeDataFolder();
   void ShowFontLicense();
 
   void SetStatus(std::wstring text, bool error = false);
@@ -406,6 +446,7 @@ class SettingsWindow {
   void DrawBackup(HDC dc, const RECT& content);
   void DrawEmptyState(HDC dc, const RECT& frame, const wchar_t* message);
   void DrawAdvanced(HDC dc, const RECT& content);
+  void DrawPersonalization(HDC dc, const RECT& content);
   void DrawFooter(HDC dc, const RECT& content);
   void DrawSection(HDC dc, int x, int y, const wchar_t* english,
                    const wchar_t* chinese);
@@ -434,6 +475,8 @@ class SettingsWindow {
   ManagementCenterCallbacks callbacks_;
   std::vector<BYTE> template_;
   SettingsPage page_;
+  bool install_picker_ = false;
+  std::vector<std::string>* install_selection_ = nullptr;
   std::map<int, HWND> controls_;
   std::map<int, SettingsPage> control_page_;
   std::map<int, bool> hot_;
@@ -470,6 +513,7 @@ class SettingsWindow {
   weasel::UIStyle dark_style_;
 
   weasel::EndfieldAppearance appearance_;
+  std::wstring candidate_font_label_;
   bool dirty_ = false;
   bool busy_ = false;
   bool ready_ = false;
@@ -521,41 +565,50 @@ void SettingsWindow::Init() {
   else if (forced && _wcsicmp(forced, L"dark") == 0)
     forced_theme_ = 2;
 
-  const wchar_t* forced_page = _wgetenv(L"ENDFIELD_SETTINGS_PAGE");
-  if (forced_page) {
-    if (_wcsicmp(forced_page, L"schemas") == 0)
-      page_ = SettingsPage::Schemas;
-    else if (_wcsicmp(forced_page, L"dictionary") == 0)
-      page_ = SettingsPage::Dictionary;
-    else if (_wcsicmp(forced_page, L"backup") == 0)
-      page_ = SettingsPage::Backup;
-    else if (_wcsicmp(forced_page, L"advanced") == 0)
-      page_ = SettingsPage::Advanced;
-    else if (_wcsicmp(forced_page, L"appearance") == 0)
-      page_ = SettingsPage::Appearance;
+  if (!install_picker_) {
+    const wchar_t* forced_page = _wgetenv(L"ENDFIELD_SETTINGS_PAGE");
+    if (forced_page) {
+      if (_wcsicmp(forced_page, L"schemas") == 0)
+        page_ = SettingsPage::Schemas;
+      else if (_wcsicmp(forced_page, L"dictionary") == 0)
+        page_ = SettingsPage::Dictionary;
+      else if (_wcsicmp(forced_page, L"backup") == 0)
+        page_ = SettingsPage::Backup;
+      else if (_wcsicmp(forced_page, L"advanced") == 0)
+        page_ = SettingsPage::Advanced;
+      else if (_wcsicmp(forced_page, L"personalization") == 0)
+        page_ = SettingsPage::Personalization;
+      else if (_wcsicmp(forced_page, L"appearance") == 0)
+        page_ = SettingsPage::Appearance;
+    }
   }
 
   LoadSaira();
   LoadAppearance();
-  LoadStyleSettings();
+  if (!install_picker_)
+    LoadStyleSettings();
   InitPalette();
   CenterWindow(dialog_, owner_);
   UpdateLayoutScale();
   CreateFonts();
   RecreateBrushes();
   CreateControls();
-  SyncAppearanceControls();
-  PopulateSchemes();
-  UpdateSchemeSelection();
+  if (!install_picker_) {
+    SyncAppearanceControls();
+    PopulateSchemes();
+    UpdateSchemeSelection();
+  }
   ApplyWindowTheme();
   ApplyListTheme();
   Layout();
-  SetWindowTextW(dialog_, kWindowTitle);
+  SetWindowTextW(dialog_, Title());
 
-  preview_ = std::make_unique<weasel::UI>();
-  if (!preview_->Create(dialog_, true)) {
+  if (!install_picker_) {
+    preview_ = std::make_unique<weasel::UI>();
+  }
+  if (preview_ && !preview_->Create(dialog_, true)) {
     preview_.reset();
-  } else {
+  } else if (preview_) {
     auto& context = preview_->ctx();
     context.preedit = weasel::Text(L"endfield");
     context.preedit.attributes.emplace_back(0, 8, weasel::HIGHLIGHTED);
@@ -771,6 +824,9 @@ HWND SettingsWindow::AddList(int id, SettingsPage page, bool multi_select) {
       GetModuleHandleW(nullptr), nullptr);
   SendMessageW(list, WM_SETFONT, reinterpret_cast<WPARAM>(font_ui_), TRUE);
   SendMessageW(list, LB_SETITEMHEIGHT, 0, S(32));
+  if (id == kSchemaList)
+    SetWindowSubclass(list, ListSubclass, static_cast<UINT_PTR>(id),
+                      reinterpret_cast<DWORD_PTR>(this));
   controls_[id] = list;
   control_page_[id] = page;
   return list;
@@ -788,7 +844,20 @@ HWND SettingsWindow::AddEdit(int id, SettingsPage page, DWORD style) {
 }
 
 void SettingsWindow::CreateControls() {
-  for (int i = 0; i < 5; ++i)
+  if (install_picker_) {
+    // The install picker is deliberately narrow: scheme list, one detail
+    // reader, install, and skip. No navigation, appearance controls, or
+    // classic preference dialogs.
+    AddList(kSchemaList, SettingsPage::Schemas, false);
+    AddEdit(kSchemaDesc, SettingsPage::Schemas,
+            ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL);
+    AddButton(kSchemaApply, SettingsPage::Schemas, L"安装所选方案");
+    AddButton(IDCANCEL, static_cast<SettingsPage>(kAlways),
+              L"跳过方案选择");
+    UpdateControlState();
+    return;
+  }
+  for (int i = 0; i <= kNavLast - kNavFirst; ++i)
     AddButton(kNavFirst + i, static_cast<SettingsPage>(kAlways), kNavs[i].chinese);
   AddButton(IDCANCEL, static_cast<SettingsPage>(kAlways), L"关闭");
 
@@ -846,6 +915,17 @@ void SettingsWindow::CreateControls() {
   AddButton(kClassicSettings, SettingsPage::Advanced, L"打开经典设置");
   AddButton(kOpenDataFolder, SettingsPage::Advanced, L"打开用户数据目录");
   AddButton(kFontLicense, SettingsPage::Advanced, L"查看 Saira 字体许可");
+  AddButton(kChangeDataFolder, SettingsPage::Advanced, L"更改方案数据目录…");
+
+  const auto personalization = SettingsPage::Personalization;
+  AddButton(kInlinePreedit, personalization, L"在文本框中显示输入编码");
+  AddButton(kTextHighlight, personalization, L"仅用文字颜色标记当前候选");
+  AddButton(kHighlightColor, personalization, L"选择标记颜色…");
+  AddEdit(kCandidateCount, personalization, ES_NUMBER | ES_AUTOHSCROLL);
+  SendMessageW(controls_[kCandidateCount], EM_SETLIMITTEXT, 1, 0);
+  AddButton(kImportCandidateFont, personalization, L"导入并使用字体…");
+  AddButton(kResetCandidateFont, personalization, L"恢复方案字体");
+  AddButton(kSavePersonalization, personalization, L"保存设置");
 
   UpdateControlState();
 }
@@ -863,6 +943,15 @@ void SettingsWindow::Layout() {
   if (!dialog_)
     return;
   GetClientRect(dialog_, &client_);
+  if (install_picker_) {
+    content_ = {0, 0, client_.right, client_.bottom};
+    header_ = {S(40), S(12), content_.right - S(40), S(80)};
+    footer_ = {S(40), content_.bottom - S(84), content_.right - S(40),
+               content_.bottom};
+    nav_ = {};
+    LayoutInstallPicker(content_);
+    return;
+  }
   const int nav_width = S(kNavWidth);
   nav_ = {0, 0, nav_width, client_.bottom};
   content_ = {nav_width, 0, client_.right, client_.bottom};
@@ -882,8 +971,8 @@ void SettingsWindow::Layout() {
   const int button_h = S(34);
   const int primary_w = S(142);
 
-  for (int i = 0; i < 5; ++i) {
-    const int y = S(150) + i * (S(64) + S(8));
+  for (int i = 0; i <= kNavLast - kNavFirst; ++i) {
+    const int y = S(126) + i * (S(64) + S(8));
     Place(kNavFirst + i, {S(12), y, nav_.right - S(12), y + S(64)});
   }
 
@@ -1016,7 +1105,21 @@ void SettingsWindow::Layout() {
   } else if (page_ == SettingsPage::Advanced) {
     Place(kClassicSettings, {left, S(224), left + S(210), S(258)});
     Place(kOpenDataFolder, {left, S(268), left + S(210), S(302)});
+    Place(kChangeDataFolder, {left + S(222), S(268), left + S(432), S(302)});
     Place(kFontLicense, {left, S(312), left + S(240), S(346)});
+  } else if (page_ == SettingsPage::Personalization) {
+    const int controls_right = left + width * 55 / 100;
+    preview_frame_ = {controls_right + S(20), S(156), right, S(386)};
+    preview_host_ = {preview_frame_.left + S(1), preview_frame_.top + S(1),
+                     preview_frame_.right - S(1), preview_frame_.bottom - S(1)};
+    Place(kInlinePreedit, {left, S(139), controls_right, S(172)});
+    Place(kTextHighlight, {left, S(245), controls_right, S(278)});
+    Place(kHighlightColor, {left, S(285), left + S(162), S(319)});
+    Place(kCandidateCount, {left + S(138), S(340), left + S(188), S(372)});
+    Place(kImportCandidateFont, {left, S(474), left + S(183), S(508)});
+    Place(kResetCandidateFont, {left + S(193), S(474), left + S(342), S(508)});
+    Place(kSavePersonalization,
+          {right - primary_w, page_bottom - button_h, right, page_bottom});
   }
 
   auto close = controls_.find(IDCANCEL);
@@ -1029,6 +1132,32 @@ void SettingsWindow::Layout() {
   if (page_ == SettingsPage::Appearance)
     UpdateControlState();
   PositionPreview();
+}
+
+void SettingsWindow::LayoutInstallPicker(const RECT& content) {
+  const int left = S(40);
+  const int right = content.right - S(40);
+  const int page_bottom = footer_.top - S(16);
+  const int button_h = S(34);
+  const int primary_w = S(168);
+  const int secondary_w = S(150);
+  const int list_w = (std::max)(S(360), (right - left) * 55 / 100);
+
+  list_frame_ = {left, S(152), left + list_w, page_bottom - S(54)};
+  Place(kSchemaList,
+        {list_frame_.left + 1, list_frame_.top + 1, list_frame_.right - 1,
+         list_frame_.bottom - 1});
+
+  const int detail_x = list_frame_.right + S(28);
+  Place(kSchemaDesc, {detail_x, S(314), right, S(470)});
+  Place(kSchemaApply,
+        {right - primary_w, page_bottom - button_h, right, page_bottom});
+  Place(IDCANCEL,
+        {right - primary_w - S(12) - secondary_w, page_bottom - button_h,
+         right - primary_w - S(12), page_bottom});
+
+  ShowForPage();
+  InvalidateRect(dialog_, nullptr, FALSE);
 }
 
 void SettingsWindow::ShowForPage() {
@@ -1068,7 +1197,7 @@ void SettingsWindow::OnSize() {
 }
 
 void SettingsWindow::SwitchPage(SettingsPage page) {
-  if (page < SettingsPage::Appearance || page > SettingsPage::Advanced)
+  if (page < SettingsPage::Appearance || page > SettingsPage::Personalization)
     return;
   page_ = page;
   if (page == SettingsPage::Schemas && !schemas_loaded_)
@@ -1084,7 +1213,7 @@ void SettingsWindow::SwitchPage(SettingsPage page) {
   Layout();
   SetDefaultButton();
   SetFocusForPage();
-  if (page == SettingsPage::Appearance)
+  if (page == SettingsPage::Appearance || page == SettingsPage::Personalization)
     UpdatePreview();
   else if (preview_)
     preview_->Hide();
@@ -1092,7 +1221,7 @@ void SettingsWindow::SwitchPage(SettingsPage page) {
 }
 
 void SettingsWindow::UpdateNavChecks() {
-  for (int i = 0; i < 5; ++i) {
+  for (int i = 0; i <= kNavLast - kNavFirst; ++i) {
     auto it = controls_.find(kNavFirst + i);
     if (it == controls_.end())
       continue;
@@ -1125,9 +1254,17 @@ void SettingsWindow::UpdateControlState() {
   const bool concrete =
       SendMessageW(controls_[kLayoutInherit], BM_GETCHECK, 0, 0) != BST_CHECKED;
   EnableWindow(controls_[kFullscreen], endfield && concrete);
+  EnableWindow(controls_[kTextHighlight], endfield);
+  EnableWindow(controls_[kHighlightColor], endfield && appearance_.text_only_highlight);
+  EnableWindow(controls_[kResetCandidateFont], !candidate_font_label_.empty());
+  EnableWindow(controls_[kChangeDataFolder], !!callbacks_.change_data_directory);
 }
 
 void SettingsWindow::SetDefaultButton() {
+  if (install_picker_) {
+    SendMessageW(dialog_, DM_SETDEFID, static_cast<WPARAM>(kSchemaApply), 0);
+    return;
+  }
   int id = IDCANCEL;
   switch (page_) {
     case SettingsPage::Appearance:
@@ -1145,11 +1282,19 @@ void SettingsWindow::SetDefaultButton() {
     case SettingsPage::Advanced:
       id = kClassicSettings;
       break;
+    case SettingsPage::Personalization:
+      id = kSavePersonalization;
+      break;
   }
   SendMessageW(dialog_, DM_SETDEFID, static_cast<WPARAM>(id), 0);
 }
 
 void SettingsWindow::SetFocusForPage() {
+  if (install_picker_) {
+    if (controls_.count(kSchemaList))
+      SetFocus(controls_[kSchemaList]);
+    return;
+  }
   HWND target = controls_.count(kNavFirst + static_cast<int>(page_))
                     ? controls_[kNavFirst + static_cast<int>(page_)]
                     : nullptr;
@@ -1165,6 +1310,8 @@ void SettingsWindow::SetFocusForPage() {
 void SettingsWindow::LoadAppearance() {
   appearance_ = weasel::LoadEndfieldAppearance();
   appearance_.motion = weasel::NormalizeEndfieldMotion(appearance_.motion);
+  if (!install_picker_)
+    LoadCandidateFontLabel();
 }
 
 void SettingsWindow::SyncAppearanceControls() {
@@ -1189,6 +1336,9 @@ void SettingsWindow::SyncAppearanceControls() {
   check(kFullscreen, layout >= 3);
   check(kInheritFont, appearance_.font_point == 0);
   check(kContours, appearance_.contours);
+  check(kInlinePreedit, appearance_.inline_preedit);
+  check(kTextHighlight, appearance_.text_only_highlight);
+  SetDlgItemInt(dialog_, kCandidateCount, appearance_.candidate_count, FALSE);
   check(kMotionOff, appearance_.motion == 0);
   check(kMotionLight, appearance_.motion == 1);
   check(kMotionFull, appearance_.motion == 2);
@@ -1314,6 +1464,14 @@ void SettingsWindow::ReadDraft() {
   }
   appearance_.contours =
       SendMessageW(controls_[kContours], BM_GETCHECK, 0, 0) == BST_CHECKED;
+  appearance_.inline_preedit =
+      SendMessageW(controls_[kInlinePreedit], BM_GETCHECK, 0, 0) == BST_CHECKED;
+  appearance_.text_only_highlight =
+      SendMessageW(controls_[kTextHighlight], BM_GETCHECK, 0, 0) == BST_CHECKED;
+  BOOL count_valid = FALSE;
+  const UINT count = GetDlgItemInt(dialog_, kCandidateCount, &count_valid, FALSE);
+  if (count_valid && count <= 9)
+    appearance_.candidate_count = static_cast<int>(count);
   if (SendMessageW(controls_[kMotionOff], BM_GETCHECK, 0, 0) == BST_CHECKED)
     appearance_.motion = 0;
   else if (SendMessageW(controls_[kMotionLight], BM_GETCHECK, 0, 0) ==
@@ -1331,9 +1489,12 @@ void SettingsWindow::ResetDraft() {
   SendMessageW(controls_[kThemeEndfield], BM_SETCHECK, BST_CHECKED, 0);
   SendMessageW(controls_[kThemeClassic], BM_SETCHECK, BST_UNCHECKED, 0);
   SendMessageW(controls_[kColorSystem], BM_SETCHECK, BST_UNCHECKED, 0);
-  SendMessageW(controls_[kColorLight], BM_SETCHECK, BST_CHECKED, 0);
-  SendMessageW(controls_[kColorDark], BM_SETCHECK, BST_UNCHECKED, 0);
-  SendMessageW(controls_[kLayoutInherit], BM_SETCHECK, BST_CHECKED, 0);
+  SendMessageW(controls_[kColorLight], BM_SETCHECK, BST_UNCHECKED, 0);
+  SendMessageW(controls_[kColorDark], BM_SETCHECK, BST_CHECKED, 0);
+  SendMessageW(controls_[kLayoutInherit], BM_SETCHECK, BST_UNCHECKED, 0);
+  SendMessageW(controls_[kLayoutVertical], BM_SETCHECK, BST_UNCHECKED, 0);
+  SendMessageW(controls_[kLayoutHorizontal], BM_SETCHECK, BST_CHECKED, 0);
+  SendMessageW(controls_[kLayoutVerticalText], BM_SETCHECK, BST_UNCHECKED, 0);
   SendMessageW(controls_[kFullscreen], BM_SETCHECK, BST_UNCHECKED, 0);
   SendMessageW(controls_[kInheritFont], BM_SETCHECK, BST_CHECKED, 0);
   SetDlgItemInt(dialog_, kFontPoint,
@@ -1342,6 +1503,7 @@ void SettingsWindow::ResetDraft() {
   SendMessageW(controls_[kMotionFull], BM_SETCHECK, BST_CHECKED, 0);
   SendMessageW(controls_[kMotionOff], BM_SETCHECK, BST_UNCHECKED, 0);
   SendMessageW(controls_[kMotionLight], BM_SETCHECK, BST_UNCHECKED, 0);
+  SyncAppearanceControls();
   dirty_ = true;
   UpdateControlState();
   UpdatePreview();
@@ -1357,7 +1519,8 @@ int SettingsWindow::EffectiveFontPoint() const {
 void SettingsWindow::UpdatePreview() {
   if (!preview_)
     return;
-  if (page_ != SettingsPage::Appearance) {
+  if (page_ != SettingsPage::Appearance &&
+      page_ != SettingsPage::Personalization) {
     preview_->Hide();
     return;
   }
@@ -1384,11 +1547,10 @@ void SettingsWindow::UpdatePreview() {
       rime->config_close(&config);
     }
   }
-  if (appearance_.theme == 1) {
-    auto preview_appearance = appearance_;
-    preview_appearance.color_mode = preview_dark ? 2 : 1;
-    weasel::ApplyEndfieldAppearance(style, preview_appearance, system_dark);
-  }
+  weasel::endfield::ApplyCandidateFontToStyle(style);
+  auto preview_appearance = appearance_;
+  preview_appearance.color_mode = preview_dark ? 2 : 1;
+  weasel::ApplyEndfieldAppearance(style, preview_appearance, system_dark);
   const bool fullscreen =
       style.layout_type == weasel::UIStyle::LAYOUT_VERTICAL_FULLSCREEN ||
       style.layout_type == weasel::UIStyle::LAYOUT_HORIZONTAL_FULLSCREEN ||
@@ -1406,7 +1568,24 @@ void SettingsWindow::UpdatePreview() {
     default:
       break;
   }
-  style.client_caps |= weasel::INLINE_PREEDIT_CAPABLE;
+  style.inline_preedit = appearance_.inline_preedit && !fullscreen;
+  weasel::NormalizePanelStyleCaps(style);
+  auto& candidates = preview_->ctx().cinfo;
+  constexpr const wchar_t* examples[] = {
+      L"终末地", L"候选", L"界面", L"设计", L"字体", L"文字", L"输入", L"方案", L"预览"};
+  const size_t count = appearance_.candidate_count ? appearance_.candidate_count : 4;
+  candidates.candies.clear();
+  candidates.labels.clear();
+  candidates.comments.clear();
+  for (size_t i = 0; i < count; ++i) {
+    candidates.candies.emplace_back(examples[i]);
+    candidates.labels.emplace_back(std::to_wstring(i + 1));
+    candidates.comments.emplace_back(i == 0 ? L"Endfield" : L"");
+  }
+  // Keep the wider nine-candidate samples readable inside the preview card.
+  if (page_ == SettingsPage::Personalization && count > 3 &&
+      style.layout_type == weasel::UIStyle::LAYOUT_HORIZONTAL)
+    style.layout_type = weasel::UIStyle::LAYOUT_VERTICAL;
   preview_->style() = style;
   preview_->Refresh();
   PositionPreview();
@@ -1418,7 +1597,8 @@ void SettingsWindow::UpdatePreview() {
 }
 
 void SettingsWindow::PositionPreview() {
-  if (!preview_ || !preview_->hwnd() || page_ != SettingsPage::Appearance)
+  if (!preview_ || !preview_->hwnd() ||
+      (page_ != SettingsPage::Appearance && page_ != SettingsPage::Personalization))
     return;
   const HWND panel = preview_->hwnd();
   POINT origin{preview_host_.left, preview_host_.top};
@@ -1462,6 +1642,76 @@ void SettingsWindow::SaveAppearance() {
   InvalidateRect(dialog_, nullptr, FALSE);
 }
 
+void SettingsWindow::PickHighlightColor() {
+  static COLORREF custom[16]{};
+  const auto rgb = static_cast<unsigned>(appearance_.highlight_rgb);
+  CHOOSECOLORW chooser{};
+  chooser.lStructSize = sizeof(chooser);
+  chooser.hwndOwner = dialog_;
+  chooser.lpCustColors = custom;
+  chooser.rgbResult = RGB(rgb >> 16, rgb >> 8, rgb);
+  chooser.Flags = CC_FULLOPEN | CC_RGBINIT;
+  if (!ChooseColorW(&chooser))
+    return;
+  appearance_.highlight_rgb = (GetRValue(chooser.rgbResult) << 16) |
+                              (GetGValue(chooser.rgbResult) << 8) |
+                              GetBValue(chooser.rgbResult);
+  dirty_ = true;
+  UpdatePreview();
+  InvalidateRect(dialog_, nullptr, FALSE);
+}
+
+void SettingsWindow::LoadCandidateFontLabel() {
+  using namespace weasel::endfield;
+  std::wstring token;
+  CandidateFontInfo font;
+  candidate_font_label_.clear();
+  if (LoadCandidateFontSelection(token) && QueryCandidateFont(token, font))
+    candidate_font_label_ = CandidateFontLabel(font);
+}
+
+void SettingsWindow::ChangeCandidateFont(bool restore) {
+  using namespace weasel::endfield;
+  std::wstring error;
+  std::filesystem::path source;
+  if (!restore) {
+    source = PickOpenFile(dialog_, L"导入候选字体", L"*.ttf;*.otf",
+                          L"TrueType / OpenType 字体", &error);
+    if (source.empty()) {
+      if (!error.empty()) SetStatus(error, true);
+      return;
+    }
+  }
+  if (!BeginBusy(restore ? L"正在恢复方案字体…" : L"正在校验并导入字体…"))
+    return;
+  std::wstring previous;
+  LoadCandidateFontSelection(previous);
+  const auto apply = [&]() -> int {
+    if (restore)
+      return ResetCandidateFontSelection() ? 0 : 1;
+    CandidateFontInfo info;
+    CandidateFontError result;
+    if (!ImportCandidateFont(source, info, result)) {
+      error = CandidateFontErrorText(result);
+      return 1;
+    }
+    return SaveCandidateFontSelection(info.token) ? 0 : 1;
+  };
+  const auto rollback = [&]() {
+    if (!(previous.empty() ? ResetCandidateFontSelection() :
+                             SaveCandidateFontSelection(previous)))
+      throw std::runtime_error("could not restore the candidate font selection");
+  };
+  const bool saved = callbacks_.run_maintenance &&
+                     callbacks_.run_maintenance(apply, rollback) == 0;
+  EndBusy();
+  LoadCandidateFontLabel();
+  UpdateControlState();
+  UpdatePreview();
+  SetStatus(saved ? (restore ? L"已恢复方案字体。" : L"已导入并使用候选字体。") :
+                    (error.empty() ? L"未能应用字体。" : error), !saved);
+}
+
 void SettingsWindow::UpdateThemeAfterDraft() {
   const Palette before = palette_;
   InitPalette();
@@ -1485,6 +1735,8 @@ void SettingsWindow::ReloadSchemas() {
   }
   schemas_ = std::move(loaded);
   schemas_loaded_ = true;
+  if (install_picker_)
+    weasel::deployer::PreselectDefaultSchemas(&schemas_);
   PopulateSchemas();
   UpdateSchemaDetails();
 }
@@ -1542,8 +1794,39 @@ void SettingsWindow::ApplySchemaSelection() {
     if (schema.selected)
       selected.push_back(schema.id);
   }
+  if (install_picker_ && schemas_.empty()) {
+    // Nothing is available to choose. Complete the installation with the
+    // existing configuration instead of locking the user out of "安装".
+    if (install_selection_)
+      install_selection_->clear();
+    if (preview_)
+      preview_->Hide();
+    EndDialog(dialog_, IDOK);
+    return;
+  }
   if (selected.empty()) {
-    SetStatus(L"至少需要保留一个输入方案。", true);
+    SetStatus(install_picker_
+                  ? L"至少选择一个输入方案；也可以跳过并沿用现有方案。"
+                  : L"至少需要保留一个输入方案。",
+              true);
+    return;
+  }
+  if (install_picker_) {
+    if (!BeginBusy(L"正在应用所选方案并部署，请稍候…"))
+      return;
+    std::wstring error;
+    const bool applied = ApplySchemas(callbacks_, selected, &error);
+    EndBusy();
+    if (!applied) {
+      SetStatus(error.empty() ? L"方案未应用。" : error, true);
+      InvalidateRect(dialog_, nullptr, FALSE);
+      return;
+    }
+    if (install_selection_)
+      *install_selection_ = selected;
+    if (preview_)
+      preview_->Hide();
+    EndDialog(dialog_, IDOK);
     return;
   }
   const auto prompt =
@@ -1562,6 +1845,53 @@ void SettingsWindow::ApplySchemaSelection() {
     SetStatus(error.empty() ? L"方案未应用。" : error, true);
   }
   EndBusy();
+}
+
+void SettingsWindow::ToggleSchemaSelection(int index) {
+  if (index < 0 || index >= static_cast<int>(schemas_.size()))
+    return;
+  if (schemas_[index].selected) {
+    const int enabled = static_cast<int>(std::count_if(
+        schemas_.begin(), schemas_.end(),
+        [](const SchemaItem& schema) { return schema.selected; }));
+    if (enabled <= 1) {
+      SetStatus(install_picker_ ? L"至少保留一个输入方案。"
+                                : L"至少需要保留一个输入方案。",
+                true);
+      return;
+    }
+  }
+  schemas_[index].selected = !schemas_[index].selected;
+  if (status_error_) {
+    status_.clear();
+    status_error_ = false;
+  }
+  if (controls_.count(kSchemaList))
+    InvalidateRect(controls_[kSchemaList], nullptr, FALSE);
+  InvalidateRect(dialog_, nullptr, FALSE);
+  UpdateSchemaDetails();
+}
+
+void SettingsWindow::OnSchemaListClick(HWND list, LPARAM lparam) {
+  const LRESULT hit = SendMessageW(list, LB_ITEMFROMPOINT, 0, lparam);
+  if (HIWORD(hit) != 0)
+    return;
+  const int index = static_cast<int>(LOWORD(hit));
+  if (index < 0 || index >= static_cast<int>(schemas_.size()))
+    return;
+  if (!install_picker_) {
+    // In Settings a row click still selects the row. Only the drawn checkbox
+    // toggles, so a click on the name keeps browsing the detail pane.
+    RECT item{};
+    if (SendMessageW(list, LB_GETITEMRECT, static_cast<WPARAM>(index),
+                     reinterpret_cast<LPARAM>(&item)) == LB_ERR)
+      return;
+    const int box_left = item.left + S(12);
+    const int x = GET_X_LPARAM(lparam);
+    if (x < box_left - S(6) || x > box_left + S(16) + S(6))
+      return;
+  }
+  ToggleSchemaSelection(index);
 }
 
 void SettingsWindow::ImportRecipes(bool folder) {
@@ -1918,6 +2248,34 @@ void SettingsWindow::OpenDataFolder() {
                   nullptr, SW_SHOWNORMAL);
 }
 
+void SettingsWindow::ChangeDataFolder() {
+  if (!callbacks_.change_data_directory)
+    return;
+  std::wstring error, status;
+  const auto target = PickFolder(dialog_, L"选择新的方案数据目录（空文件夹）", &error);
+  if (target.empty()) {
+    if (!error.empty()) SetStatus(error, true);
+    return;
+  }
+  if (target == callbacks_.user_data_dir)
+    return;
+  const auto message = L"将方案、设置及词库复制到：\n" + target.wstring() +
+      L"\n\n原目录不会删除。应用后此窗口将关闭。" +
+      (dirty_ ? L"未保存的设置不会带到新目录。" : L"");
+  if (MessageBoxW(dialog_, message.c_str(), L"更改方案数据目录",
+                  MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES)
+    return;
+  if (!BeginBusy(L"正在复制和检查方案数据…"))
+    return;
+  if (callbacks_.change_data_directory(target, &status, &error) == 0) {
+    if (preview_) preview_->Hide();
+    EndDialog(dialog_, IDOK);
+    return;
+  }
+  EndBusy();
+  SetStatus(error.empty() ? L"无法更改方案数据目录，仍使用原位置。" : error, true);
+}
+
 void SettingsWindow::ShowFontLicense() {
   MessageBoxW(dialog_, SairaLicenseText(), L"Saira · SIL Open Font License 1.1",
               MB_OK | MB_ICONINFORMATION);
@@ -1929,6 +2287,22 @@ void SettingsWindow::ShowFontLicense() {
 bool SettingsWindow::OnCommand(int id, int notification) {
   if (busy_)
     return TRUE;
+  if (install_picker_) {
+    if (id == IDCANCEL && notification == BN_CLICKED) {
+      RequestClose();
+      return TRUE;
+    }
+    if (id == kSchemaApply && notification == BN_CLICKED) {
+      ApplySchemaSelection();
+      return TRUE;
+    }
+    if (id == kSchemaList && notification == LBN_SELCHANGE) {
+      UpdateSchemaDetails();
+      InvalidateRect(dialog_, nullptr, FALSE);
+      return TRUE;
+    }
+    return FALSE;
+  }
   if (id >= kNavFirst && id <= kNavLast &&
       notification == BN_CLICKED) {
     SwitchPage(static_cast<SettingsPage>(id - kNavFirst));
@@ -2059,7 +2433,32 @@ bool SettingsWindow::OnCommand(int id, int notification) {
     UpdatePreview();
     return TRUE;
   }
-  if (id == kSaveAppearance && notification == BN_CLICKED) {
+  if ((id == kInlinePreedit || id == kTextHighlight) && notification == BN_CLICKED) {
+    const bool checked = SendMessageW(controls_[id], BM_GETCHECK, 0, 0) == BST_CHECKED;
+    SendMessageW(controls_[id], BM_SETCHECK, checked ? BST_UNCHECKED : BST_CHECKED, 0);
+    ReadDraft();
+    dirty_ = true;
+    UpdateControlState();
+    UpdatePreview();
+    InvalidateRect(dialog_, nullptr, FALSE);
+    return TRUE;
+  }
+  if (id == kCandidateCount && notification == EN_CHANGE) {
+    if (ready_) {
+      dirty_ = true;
+      UpdatePreview();
+    }
+    return TRUE;
+  }
+  if (id == kHighlightColor && notification == BN_CLICKED) {
+    PickHighlightColor();
+    return TRUE;
+  }
+  if ((id == kImportCandidateFont || id == kResetCandidateFont) && notification == BN_CLICKED) {
+    ChangeCandidateFont(id == kResetCandidateFont);
+    return TRUE;
+  }
+  if ((id == kSaveAppearance || id == kSavePersonalization) && notification == BN_CLICKED) {
     SaveAppearance();
     return TRUE;
   }
@@ -2080,22 +2479,8 @@ bool SettingsWindow::OnCommand(int id, int notification) {
     return TRUE;
   }
   if (id == kSchemaToggle && notification == BN_CLICKED) {
-    const int index = static_cast<int>(
-        SendMessageW(controls_[kSchemaList], LB_GETCURSEL, 0, 0));
-    if (index < 0 || index >= static_cast<int>(schemas_.size()))
-      return TRUE;
-    if (schemas_[index].selected) {
-      const int enabled = static_cast<int>(std::count_if(
-          schemas_.begin(), schemas_.end(),
-          [](const SchemaItem& schema) { return schema.selected; }));
-      if (enabled <= 1) {
-        SetStatus(L"至少需要保留一个输入方案。", true);
-        return TRUE;
-      }
-    }
-    schemas_[index].selected = !schemas_[index].selected;
-    InvalidateRect(controls_[kSchemaList], nullptr, FALSE);
-    InvalidateRect(dialog_, nullptr, FALSE);
+    ToggleSchemaSelection(static_cast<int>(
+        SendMessageW(controls_[kSchemaList], LB_GETCURSEL, 0, 0)));
     return TRUE;
   }
   if (id == kSchemaApply && notification == BN_CLICKED) {
@@ -2189,6 +2574,10 @@ bool SettingsWindow::OnCommand(int id, int notification) {
     OpenDataFolder();
     return TRUE;
   }
+  if (id == kChangeDataFolder && notification == BN_CLICKED) {
+    ChangeDataFolder();
+    return TRUE;
+  }
   if (id == kFontLicense && notification == BN_CLICKED) {
     ShowFontLicense();
     return TRUE;
@@ -2208,24 +2597,32 @@ void SettingsWindow::OnPaint() {
   HBITMAP bitmap = CreateCompatibleBitmap(target, rect.right, rect.bottom);
   HGDIOBJ old_bitmap = SelectObject(dc, bitmap);
   FillRect(dc, &rect, brush_paper_);
-  DrawNav(dc, nav_);
+  if (!install_picker_)
+    DrawNav(dc, nav_);
   DrawHeader(dc, content_);
-  switch (page_) {
-    case SettingsPage::Appearance:
-      DrawAppearance(dc, content_);
-      break;
-    case SettingsPage::Schemas:
-      DrawSchemas(dc, content_);
-      break;
-    case SettingsPage::Dictionary:
-      DrawDictionary(dc, content_);
-      break;
-    case SettingsPage::Backup:
-      DrawBackup(dc, content_);
-      break;
-    case SettingsPage::Advanced:
-      DrawAdvanced(dc, content_);
-      break;
+  if (install_picker_) {
+    DrawInstallPicker(dc, content_);
+  } else {
+    switch (page_) {
+      case SettingsPage::Appearance:
+        DrawAppearance(dc, content_);
+        break;
+      case SettingsPage::Schemas:
+        DrawSchemas(dc, content_);
+        break;
+      case SettingsPage::Dictionary:
+        DrawDictionary(dc, content_);
+        break;
+      case SettingsPage::Backup:
+        DrawBackup(dc, content_);
+        break;
+      case SettingsPage::Advanced:
+        DrawAdvanced(dc, content_);
+        break;
+      case SettingsPage::Personalization:
+        DrawPersonalization(dc, content_);
+        break;
+    }
   }
   DrawFooter(dc, content_);
   BitBlt(target, 0, 0, rect.right, rect.bottom, dc, 0, 0, SRCCOPY);
@@ -2411,9 +2808,9 @@ void SettingsWindow::DrawNav(HDC dc, const RECT& rect) {
   FillRect(dc, &RECT{pad, S(110), pad + S(32), S(113)}, accent);
   DeleteObject(accent);
 
-  int y = S(150);
+  int y = S(126);
   const int height = S(64);
-  for (int i = 0; i < 5; ++i) {
+  for (int i = 0; i <= kNavLast - kNavFirst; ++i) {
     auto it = controls_.find(kNavFirst + i);
     if (it == controls_.end())
       continue;
@@ -2485,6 +2882,23 @@ void SettingsWindow::DrawHeader(HDC dc, const RECT& content) {
   DeleteObject(yellow);
   DeleteObject(mint);
 
+  if (install_picker_) {
+    DrawTextIn(dc, font_eyebrow_, L"// INSTALL",
+              {left, S(18), right, S(38)}, palette_.ink2,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX, S(2));
+    DrawTextIn(dc, font_title_, L"安装 EndfieldIME",
+              {left, S(34), right, S(76)}, palette_.ink,
+              DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+    DrawTextIn(dc, font_num_, L"1 / 1",
+              {right - S(120), S(26), right, S(48)}, palette_.ink2,
+              DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextIn(dc, font_tiny_, L"仅方案选择",
+              {right - S(190), S(48), right, S(68)}, palette_.ink2,
+              DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    DrawRule(dc, left, S(80), right, palette_.rule);
+    return;
+  }
+
   const auto& english = kPageEnglish[static_cast<int>(page_)];
   const auto& chinese = kPageChinese[static_cast<int>(page_)];
   DrawTextIn(dc, font_eyebrow_, std::wstring(L"// ") + english,
@@ -2494,19 +2908,14 @@ void SettingsWindow::DrawHeader(HDC dc, const RECT& content) {
              {left, S(34), right, S(76)}, palette_.ink,
              DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
   wchar_t number[16] = {};
-  swprintf_s(number, L"%02d / 05", static_cast<int>(page_) + 1);
+  swprintf_s(number, L"%02d / %02d", static_cast<int>(page_) + 1,
+             kNavLast - kNavFirst + 1);
   DrawTextIn(dc, font_num_, number,
              {right - S(160), S(26), right, S(48)},
              palette_.ink2, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-  DrawTextIn(dc, font_tiny_, page_ == SettingsPage::Appearance
-                                 ? L"实时预览"
-                                 : (page_ == SettingsPage::Schemas
-                                        ? L"选择与导入"
-                                        : (page_ == SettingsPage::Dictionary
-                                               ? L"词库工具"
-                                               : (page_ == SettingsPage::Backup
-                                                      ? L"配置快照"
-                                                      : L"兼容与信息"))),
+  constexpr const wchar_t* subtitles[] = {L"实时预览", L"选择与导入", L"词库工具",
+                                          L"配置快照", L"兼容与信息", L"编码与候选"};
+  DrawTextIn(dc, font_tiny_, subtitles[static_cast<int>(page_)],
              {right - S(190), S(48), right, S(68)},
              palette_.ink2, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
   DrawRule(dc, left, S(80), right, palette_.rule);
@@ -2665,6 +3074,70 @@ void SettingsWindow::DrawSchemas(HDC dc, const RECT& content) {
 
 }
 
+void SettingsWindow::DrawInstallPicker(HDC dc, const RECT& content) {
+  const int left = list_frame_.left;
+  const int right = content.right - S(40);
+  const int count = static_cast<int>(std::count_if(
+      schemas_.begin(), schemas_.end(),
+      [](const SchemaItem& schema) { return schema.selected; }));
+
+  DrawSection(dc, left, S(96), L"SCHEMAS", L"选择输入方案");
+  DrawTextIn(dc, font_num_,
+             L"已选 " + std::to_wstring(count) + L" / 共 " +
+                 std::to_wstring(schemas_.size()) + L" 个方案",
+             {left, S(124), list_frame_.right, S(144)}, palette_.ink2,
+             DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+  DrawEmptyList(dc, list_frame_);
+  if (schemas_.empty())
+    DrawEmptyState(dc, list_frame_,
+                   L"尚未发现可用的输入方案。安装会继续，并沿用现有配置。");
+
+  const int detail_x = list_frame_.right + S(28);
+  DrawSection(dc, detail_x, S(96), L"AFTER INSTALL", L"安装完成后");
+
+  const RECT notice = {detail_x, S(140), right, S(266)};
+  FillRect(dc, &notice, brush_panel_);
+  HPEN pen = CreatePen(PS_SOLID, 1, palette_.rule);
+  HGDIOBJ old_pen = SelectObject(dc, pen);
+  HGDIOBJ old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+  Rectangle(dc, notice.left, notice.top, notice.right, notice.bottom);
+  SelectObject(dc, old_brush);
+  SelectObject(dc, old_pen);
+  DeleteObject(pen);
+  if (!palette_.high_contrast) {
+    HBRUSH accent = CreateSolidBrush(palette_.signal);
+    FillRect(dc,
+             &RECT{notice.left + S(16), notice.top + S(16),
+                   notice.left + S(19), notice.bottom - S(16)},
+             accent);
+    DeleteObject(accent);
+  }
+  DrawTextIn(dc, font_ui_bold_, L"在任意文本框中切换到 EndfieldIME",
+             {notice.left + S(32), notice.top + S(12), notice.right - S(16),
+              notice.top + S(38)},
+             palette_.ink);
+  DrawTextIn(dc, font_small_,
+             L"正常输入文字后按 F4，即可切换当前输入方案与选项。",
+             {notice.left + S(32), notice.top + S(44), notice.right - S(16),
+              notice.top + S(76)},
+             palette_.ink2, DT_LEFT | DT_TOP | DT_WORDBREAK);
+  DrawTextIn(dc, font_tiny_,
+             L"用 Win+Space 或语言栏启用 EndfieldIME；安装完成后仍可随时按 F4 更改。",
+             {notice.left + S(32), notice.top + S(84), notice.right - S(16),
+              notice.top + S(114)},
+             palette_.ink2, DT_LEFT | DT_TOP | DT_WORDBREAK);
+
+  DrawSection(dc, detail_x, S(282), L"SCHEMA", L"方案详情");
+  DrawRule(dc, detail_x, S(478), right, palette_.rule);
+  DrawTextIn(dc, font_num_, L"已选 " + std::to_wstring(count) + L" 个方案",
+             {detail_x, S(486), right, S(508)}, palette_.ink2);
+  DrawTextIn(dc, font_tiny_,
+             L"安装会写入 Rime 设置并立即部署；跳过后沿用现有方案完成安装。",
+             {detail_x, S(516), right, S(568)}, palette_.ink2,
+             DT_LEFT | DT_TOP | DT_WORDBREAK);
+  (void)content;
+}
+
 void SettingsWindow::DrawDictionary(HDC dc, const RECT& content) {
   const int left = content.left + S(36);
   const int list_w = S(500);
@@ -2795,11 +3268,56 @@ void SettingsWindow::DrawAdvanced(HDC dc, const RECT& content) {
              palette_.ink2);
 }
 
-void SettingsWindow::DrawFooter(HDC dc, const RECT& content) {
+void SettingsWindow::DrawPersonalization(HDC dc, const RECT& content) {
   const int left = content.left + S(36);
   const int right = content.right - S(36);
+  const int options_right = left + (right - left) * 55 / 100;
+  DrawSection(dc, left, S(99), L"INPUT", L"行内预编辑");
+  DrawTextIn(dc, font_tiny_, L"开启后在光标处显示正在输入的编码；选词后提交文字。",
+             {left, S(172), options_right, S(202)}, palette_.ink2,
+             DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
+  DrawSection(dc, left, S(205), L"CANDIDATES", L"候选标记与数量");
+  const auto rgb = static_cast<unsigned>(appearance_.highlight_rgb);
+  const RECT swatch{left + S(174), S(290), left + S(202), S(314)};
+  HBRUSH brush = CreateSolidBrush(RGB(rgb >> 16, rgb >> 8, rgb));
+  FillRect(dc, &swatch, brush);
+  DeleteObject(brush);
+  brush = CreateSolidBrush(palette_.rule);
+  FrameRect(dc, &swatch, brush);
+  DeleteObject(brush);
+  wchar_t color[12]{};
+  swprintf_s(color, L"#%06X", rgb);
+  DrawTextIn(dc, font_num_, color, {left + S(211), S(287), options_right, S(317)},
+             palette_.ink2);
+  DrawTextIn(dc, font_ui_, L"每页候选数", {left, S(340), left + S(132), S(372)},
+             palette_.ink);
+  DrawTextIn(dc, font_tiny_, L"1–9；0 使用方案设置",
+             {left + S(198), S(341), options_right, S(372)}, palette_.ink2);
+  DrawRule(dc, left, S(394), right, palette_.rule);
+  DrawSection(dc, left, S(410), L"TYPEFACE", L"候选字体");
+  DrawTextIn(dc, font_small_, candidate_font_label_.empty() ? L"当前：方案默认字体" :
+                 L"当前：" + candidate_font_label_,
+             {left, S(449), right, S(472)}, palette_.ink2,
+             DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+  DrawTextIn(dc, font_tiny_, L"支持 TTF 和 OTF。导入后立即应用，不安装为系统字体。",
+             {left, S(518), right, S(544)}, palette_.ink2);
+  DrawSection(dc, preview_frame_.left, S(103), L"PREVIEW", L"候选预览");
+  FillRect(dc, &preview_frame_, brush_panel_);
+  brush = CreateSolidBrush(palette_.rule);
+  FrameRect(dc, &preview_frame_, brush);
+  DeleteObject(brush);
+}
+
+void SettingsWindow::DrawFooter(HDC dc, const RECT& content) {
+  const int left = install_picker_ ? footer_.left : content.left + S(36);
+  const int right = install_picker_ ? footer_.right : content.right - S(36);
   DrawRule(dc, left, footer_.top, right, palette_.rule);
   std::wstring text = status_;
+  if (text.empty() && install_picker_) {
+    text = schemas_.empty()
+               ? L"没有可用方案可选；安装会沿用现有配置继续完成。"
+               : L"单击一行启用或停用方案，至少保留一个。跳过不会改动现有方案，安装会继续完成。";
+  }
   if (text.empty()) {
     switch (page_) {
       case SettingsPage::Appearance:
@@ -2817,6 +3335,9 @@ void SettingsWindow::DrawFooter(HDC dc, const RECT& content) {
       case SettingsPage::Advanced:
         text = L"高级入口保留旧功能；主流程保持统一外观。";
         break;
+      case SettingsPage::Personalization:
+        text = dirty_ ? L"有未保存的设置。" : L"保存后应用到输入方案。";
+        break;
     }
   }
   if (status_error_) {
@@ -2831,7 +3352,8 @@ void SettingsWindow::DrawFooter(HDC dc, const RECT& content) {
               right - S(116), footer_.top + S(42)},
              status_error_ ? palette_.ink : palette_.ink2,
              DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
-  DrawTextIn(dc, font_tiny_, L"ENDFIELD IME │ 设置",
+  DrawTextIn(dc, font_tiny_,
+             install_picker_ ? L"ENDFIELD IME │ 安装" : L"ENDFIELD IME │ 设置",
              {right - S(250), footer_.top + S(10),
               right - S(106), footer_.top + S(28)},
              palette_.ink2, DT_RIGHT | DT_VCENTER | DT_SINGLELINE, S(1));
@@ -2950,8 +3472,10 @@ void SettingsWindow::DrawButton(const DRAWITEMSTRUCT* item) {
                        (id >= kLayoutInherit && id <= kLayoutVerticalText) ||
                        (id >= kMotionOff && id <= kMotionFull);
   const bool toggle = id == kFullscreen || id == kInheritFont ||
-                      id == kContours;
-  const bool primary = id == kSaveAppearance || id == kSchemaApply ||
+                      id == kContours || id == kInlinePreedit ||
+                      id == kTextHighlight;
+  const bool primary = id == kSaveAppearance || id == kSavePersonalization ||
+                       id == kSchemaApply ||
                        id == kBackupCreate || id == kBackupRestore ||
                        id == kDictBackup;
   const bool checked = SendMessageW(item->hwndItem, BM_GETCHECK, 0, 0) ==
@@ -3287,6 +3811,23 @@ void SettingsWindow::OnSystemAppearanceChanged() {
 void SettingsWindow::RequestClose() {
   if (busy_)
     return;
+  if (install_picker_) {
+    // The installer has already copied files at this point. Skipping the
+    // picker still completes the installation with the existing (or bundled
+    // default) schemes, so the input method is never left half configured.
+    if (MessageBoxW(dialog_,
+                    L"跳过方案选择？安装会继续完成，并沿用现有的输入方案；"
+                    L"之后可在任意文本框中按 F4 随时切换。",
+                    L"EndfieldIME 安装",
+                    MB_YESNO | MB_DEFBUTTON1 | MB_ICONQUESTION) != IDYES)
+      return;
+    if (install_selection_)
+      install_selection_->clear();
+    if (preview_)
+      preview_->Hide();
+    EndDialog(dialog_, IDCANCEL);
+    return;
+  }
   if (dirty_) {
     if (MessageBoxW(dialog_,
                     L"有未保存的外观更改。关闭后不会保存这些更改。",
@@ -3341,12 +3882,52 @@ LRESULT CALLBACK SettingsWindow::ButtonSubclass(HWND window,
   return DefSubclassProc(window, message, wparam, lparam);
 }
 
+LRESULT CALLBACK SettingsWindow::ListSubclass(HWND window,
+                                               UINT message,
+                                               WPARAM wparam,
+                                               LPARAM lparam,
+                                               UINT_PTR id,
+                                               DWORD_PTR ref) {
+  auto* self = reinterpret_cast<SettingsWindow*>(ref);
+  if (id == kSchemaList) {
+    if (message == WM_LBUTTONDOWN) {
+      // Toggle before the list box's default handler runs. That handler can
+      // keep the mouse captured until button-up, so a toggle placed after it
+      // is delayed by the nested capture loop; on a drag it can land on a
+      // different row than the one the user pressed.
+      self->OnSchemaListClick(window, lparam);
+      return DefSubclassProc(window, message, wparam, lparam);
+    }
+    if (message == WM_LBUTTONDBLCLK) {
+      // A double click is down, up, dblclk, up. The first down already
+      // toggled the row; swallow only the second toggle so a double click
+      // nets one change instead of two.
+      return DefSubclassProc(window, message, wparam, lparam);
+    }
+    if (message == WM_KEYDOWN && wparam == VK_SPACE) {
+      self->ToggleSchemaSelection(static_cast<int>(
+          SendMessageW(window, LB_GETCURSEL, 0, 0)));
+      return 0;
+    }
+    if (message == WM_NCDESTROY)
+      RemoveWindowSubclass(window, ListSubclass, id);
+  }
+  return DefSubclassProc(window, message, wparam, lparam);
+}
+
 }  // namespace
 
 INT_PTR ShowEndfieldSettings(HWND owner,
                              const ManagementCenterCallbacks& callbacks,
                              SettingsPage initial_page) {
   SettingsWindow window(owner, callbacks, initial_page);
+  return window.DoModal();
+}
+
+INT_PTR ShowEndfieldInstallPicker(HWND owner,
+                                  const ManagementCenterCallbacks& callbacks,
+                                  std::vector<std::string>* selected) {
+  SettingsWindow window(owner, callbacks, SettingsPage::Schemas, true, selected);
   return window.DoModal();
 }
 

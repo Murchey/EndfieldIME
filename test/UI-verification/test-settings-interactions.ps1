@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference='Stop'
+$ErrorActionPreference='Stop'
 Add-Type @'
 using System;using System.Text;using System.Runtime.InteropServices;using System.Collections.Generic;
 public static class EFInteractions {
@@ -26,7 +26,7 @@ $appearance=Join-Path $profile 'endfield.appearance.yaml'
 function Open-TestWindow {
  $p=New-Object System.Diagnostics.Process
  $p.StartInfo.FileName=$exe
- $p.StartInfo.Arguments='"'+(Join-Path $root 'output/data')+'" "'+$profile+'" --show'
+ $p.StartInfo.Arguments='"'+(Join-Path $root 'output/bundled-data')+'" "'+$profile+'" --show'
  $p.StartInfo.UseShellExecute=$false
  [void]$p.Start()
  Start-Sleep -Milliseconds 700
@@ -72,3 +72,19 @@ try{
  if((Get-FileHash $appearance).Hash -ne $savedHash){throw 'Discard changed saved appearance'}
  'PASS unsaved draft, keep-editing, discard, persisted hash'
 }finally{if(-not $state.Process.HasExited){$state.Process.Kill()};$state.Process.Dispose()}
+foreach($motion in @(@('关闭',0),@('轻量',1),@('完整',2))){
+ $state=Open-TestWindow
+ try{
+  [void](Click-Label $state $motion[0])
+  foreach($theme in @(@('浅色',1),@('深色',2))){
+   [void](Click-Label $state $theme[0])
+   [void](Click-Label $state '保存外观')
+   $text=[IO.File]::ReadAllText($appearance)
+   if($text -notmatch ('(?m)^motion: '+$motion[1]+'$')){throw 'Theme change lost saved motion preference'}
+   if($text -notmatch ('(?m)^color_mode: '+$theme[1]+'$')){throw 'Theme preference failed to save'}
+  }
+  [void][EFInteractions]::PostMessage($state.Window,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
+  if(-not $state.Process.WaitForExit(2000)){throw 'Saved theme window did not close'}
+  'PASS light/dark switch keeps motion level '+$motion[1]
+ }finally{if(-not $state.Process.HasExited){$state.Process.Kill()};$state.Process.Dispose()}
+}

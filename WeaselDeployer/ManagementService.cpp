@@ -10,12 +10,14 @@
 
 #include <WeaselUtility.h>
 #include <WeaselStyleColor.h>
+#include <EndfieldPageSize.h>
 #include "UIStyleSettings.h"
 #include "resource.h"
 
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <initializer_list>
 #include <map>
 #include <set>
 #include <sstream>
@@ -816,6 +818,81 @@ bool Guard(std::wstring* error, F&& function) {
   return false;
 }
 
+// Auxiliary schemas exist only to be imported by real input schemes (English
+// mixing and radical reverse lookup). They are dependencies, not input methods,
+// so they are never offered as selectable schemes.
+bool IsHelperSchema(const std::string& id) {
+  static const char* const kHelpers[] = {"melt_eng", "radical_pinyin"};
+  for (const char* helper : kHelpers) {
+    if (id == helper)
+      return true;
+  }
+  return false;
+}
+
+bool StartsWithPath(const std::wstring& path, const std::wstring& prefix) {
+  if (prefix.empty() || path.size() < prefix.size())
+    return false;
+  return CompareStringOrdinal(path.c_str(), static_cast<int>(prefix.size()),
+                              prefix.c_str(), static_cast<int>(prefix.size()),
+                              TRUE) == CSTR_EQUAL;
+}
+
+// Reads a schema list from a YAML file without going through the patched
+// configuration, so the shipped default list stays usable even when the user's
+// patch still names schemas that no longer exist.
+std::vector<std::string> SchemaIdsFromFile(
+    const fs::path& file,
+    std::initializer_list<const char*> keys) {
+  std::vector<std::string> ids;
+  std::error_code probe;
+  if (!fs::is_regular_file(file, probe))
+    return ids;
+  const auto size = fs::file_size(file, probe);
+  if (probe || size == 0)
+    return ids;  // empty files mean "no explicit selection"
+  Config config(file, false);
+  for (const char* key : keys) {
+    RimeConfigIterator iterator{};
+    if (!config.api->config_begin_list(&iterator, &config.value, key))
+      continue;
+    std::vector<std::string> found;
+    try {
+      while (config.api->config_next(&iterator)) {
+        if (!iterator.path)
+          continue;
+        std::wstring value;
+        if (RIME_API_AVAILABLE(config.api, config_get_item)) {
+          RimeConfig item{};
+          if (config.api->config_get_item(&config.value, iterator.path,
+                                          &item)) {
+            if (const char* text =
+                    config.api->config_get_cstring(&item, "schema"))
+              value = Wide(text);
+            config.api->config_close(&item);
+          }
+        }
+        if (value.empty()) {
+          if (const char* text = config.api->config_get_cstring(
+                  &config.value, iterator.path))
+            value = Wide(text);
+        }
+        if (!value.empty())
+          found.push_back(Utf8(value));
+      }
+    } catch (...) {
+      config.api->config_end(&iterator);
+      throw;
+    }
+    config.api->config_end(&iterator);
+    if (!found.empty()) {
+      ids = std::move(found);
+      break;
+    }
+  }
+  return ids;
+}
+
 }  // namespace
 
 bool LoadSchemas(std::vector<SchemaItem>* result, std::wstring* error) {
@@ -842,7 +919,7 @@ bool LoadSchemas(std::vector<SchemaItem>* result, std::wstring* error) {
       SchemaItem schema;
       if (const char* id = settings.api()->get_schema_id(info))
         schema.id = id;
-      if (schema.id.empty())
+      if (schema.id.empty() || IsHelperSchema(schema.id))
         return;
       if (const char* name = settings.api()->get_schema_name(info))
         schema.name = Wide(name);
@@ -851,6 +928,8 @@ bool LoadSchemas(std::vector<SchemaItem>* result, std::wstring* error) {
       if (const char* description =
               settings.api()->get_schema_description(info))
         schema.description = Wide(description);
+      if (const char* path = settings.api()->get_schema_file_path(info))
+        schema.path = Wide(path);
       if (schema.name.empty())
         schema.name = Wide(item.name ? item.name : schema.id);
       schema.selected = selected_ids.count(schema.id) != 0;
@@ -908,6 +987,133 @@ bool ApplySchemas(const ManagementCenterCallbacks& callbacks,
   });
 }
 
+
+bool ReconcileSchemaSelection(const ManagementCenterCallbacks& callbacks,
+                              bool* applied,
+                              std::wstring* status,
+                              std::wstring* error) {
+  if (applied)
+    *applied = false;
+  return Guard(error, [&] {
+    std::vector<SchemaItem> schemas;
+    std::wstring load_error;
+    if (!LoadSchemas(&schemas, &load_error))
+      throw Error(load_error.empty() ? L"无法读取输入方案列表。" : load_error);
+
+    std::set<std::string> available;
+    for (const auto& schema : schemas)
+      available.insert(schema.id);
+    if (available.empty()) {
+      if (status)
+        *status = L"当前没有可用的输入方案，未改写方案选择。";
+      return true;
+    }
+
+    const std::vector<std::string> current = SchemaIdsFromFile(
+        callbacks.user_data_dir / L"default.custom.yaml",
+        {"patch/schema_list", "schema_list"});
+    if (current.empty()) {
+      if (status)
+        *status = L"用户没有显式方案选择，沿用默认方案列表。";
+      return true;
+    }
+
+    std::vector<std::string> keep;
+    bool stale = false;
+    for (const auto& id : current) {
+      if (available.count(id))
+        keep.push_back(id);
+      else
+        stale = true;
+    }
+    if (!stale) {
+      if (status)
+        *status = L"方案选择与当前可用方案一致，无需迁移。";
+      return true;
+    }
+
+    const std::wstring shared = WeaselSharedDataPath();
+    const auto find_schema = [&](const std::string& id) -> const SchemaItem* {
+      for (const auto& schema : schemas) {
+        if (schema.id == id)
+          return &schema;
+      }
+      return nullptr;
+    };
+    const auto has_builtin = [&] {
+      for (const auto& id : keep) {
+        const SchemaItem* schema = find_schema(id);
+        if (schema && StartsWithPath(schema->path, shared))
+          return true;
+      }
+      return false;
+    };
+    const auto add = [&](const std::string& id) {
+      if (available.count(id) &&
+          std::find(keep.begin(), keep.end(), id) == keep.end())
+        keep.push_back(id);
+    };
+
+    if (!has_builtin()) {
+      // The previously selected built-in schemes are gone from this release.
+      // Migrate to the bundled default list, then to any shipped built-in
+      // scheme, while keeping surviving user-installed schemes.
+      for (const auto& id : SchemaIdsFromFile(
+               fs::path(shared) / L"default.yaml", {"schema_list"}))
+        add(id);
+      if (!has_builtin()) {
+        for (const auto& schema : schemas) {
+          if (StartsWithPath(schema.path, shared))
+            add(schema.id);
+        }
+      }
+    }
+    if (keep.empty())
+      keep.push_back(schemas.front().id);
+
+    if (!ApplySchemas(callbacks, keep, error))
+      return false;
+    if (applied)
+      *applied = true;
+    if (status)
+      *status = L"已将方案选择迁移到当前有效的 " +
+                std::to_wstring(keep.size()) + L" 个方案。";
+    return true;
+  });
+}
+
+void PreselectDefaultSchemas(std::vector<SchemaItem>* schemas) {
+  if (!schemas || schemas->empty())
+    return;
+  if (std::any_of(schemas->begin(), schemas->end(),
+                  [](const SchemaItem& schema) { return schema.selected; }))
+    return;
+  try {
+    std::set<std::string> available;
+    for (const auto& schema : *schemas)
+      available.insert(schema.id);
+    std::set<std::string> chosen;
+    for (const auto& id : SchemaIdsFromFile(
+             fs::path(WeaselSharedDataPath()) / L"default.yaml",
+             {"schema_list"})) {
+      if (available.count(id))
+        chosen.insert(id);
+    }
+    if (chosen.empty()) {
+      const std::wstring shared = WeaselSharedDataPath();
+      for (const auto& schema : *schemas) {
+        if (StartsWithPath(schema.path, shared))
+          chosen.insert(schema.id);
+      }
+    }
+    if (chosen.empty())
+      chosen.insert(schemas->front().id);
+    for (auto& schema : *schemas)
+      schema.selected = chosen.count(schema.id) != 0;
+  } catch (...) {
+    // Leave the list untouched; the user can still choose a scheme manually.
+  }
+}
 
 bool LoadDictionaries(std::vector<DictionaryItem>* result,
                       std::wstring* snapshot_dir,
@@ -1218,6 +1424,83 @@ bool ImportRecipes(const ManagementCenterCallbacks& callbacks,
   });
 }
 
+namespace {
+
+constexpr char kPageSizePatchKey[] = "menu/page_size";
+constexpr char kPageSizeGenerator[] = "Weasel::EndfieldPageSize";
+
+struct PageSizePatch {
+  bool present = false;
+  int value = weasel::kEndfieldPageSizeUnset;
+};
+
+PageSizePatch ReadPageSizePatch(const fs::path& file) {
+  std::error_code probe;
+  if (!fs::is_regular_file(file, probe) || probe)
+    return {};
+  // Rime's path syntax splits every '/', while the custom-settings writer
+  // stores patch keys literally ("menu/page_size") to keep patch semantics.
+  // config_get_int("patch/menu/page_size") therefore cannot address the key;
+  // read the bounded flat form instead.
+  const auto parsed =
+      weasel::ReadEndfieldPageSizePatch(ReadBounded(file, kYamlLimit, false));
+  return {parsed.present, parsed.value};
+}
+
+// The settings host normally creates default.custom.yaml at startup, but a
+// maintenance-only host may not. An empty custom file loads cleanly and the
+// levers writer adds the patch map; the appearance transaction snapshots the
+// file and removes it again if the operation fails.
+bool EnsureCustomSettings(const fs::path& file) {
+  if (CheckFile(file))
+    return true;
+  Handle created(CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr,
+                             CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+  if (created.value != INVALID_HANDLE_VALUE)
+    return true;
+  return CheckFile(file);
+}
+
+// Writes the menu/page_size patch through the levers custom-settings writer so
+// the user's other patch keys survive. Removal uses an empty RimeConfig: the
+// levers writer stores a null item for that literal patch key, and its YAML
+// emitter skips null map entries, so only our key disappears.
+bool SavePageSizePlan(const fs::path& file, const EndfieldPageSizePlan& plan) {
+  if (plan.action == EndfieldPageSizeAction::kNone)
+    return true;
+  auto* rime = rime_get_api();
+  auto* module = rime ? rime->find_module("levers") : nullptr;
+  auto* api =
+      module ? reinterpret_cast<RimeLeversApi*>(module->get_api()) : nullptr;
+  if (!api || !RIME_API_AVAILABLE(api, customize_item) ||
+      !RIME_API_AVAILABLE(api, customize_int))
+    return false;
+  if (!EnsureCustomSettings(file))
+    return false;
+  RimeCustomSettings* settings =
+      api->custom_settings_init("default", kPageSizeGenerator);
+  if (!settings)
+    return false;
+  bool ok = api->load_settings(settings) != False;
+  if (ok && plan.action == EndfieldPageSizeAction::kWrite)
+    ok = api->customize_int(settings, kPageSizePatchKey, plan.value) != False;
+  if (ok && plan.action == EndfieldPageSizeAction::kRemove) {
+    RimeConfig empty{};
+    if (rime->config_init(&empty)) {
+      ok = api->customize_item(settings, kPageSizePatchKey, &empty) != False;
+      rime->config_close(&empty);
+    } else {
+      ok = false;
+    }
+  }
+  if (ok)
+    ok = api->save_settings(settings) != False;
+  api->custom_settings_destroy(settings);
+  return ok;
+}
+
+}  // namespace
+
 bool ApplyAppearance(const ManagementCenterCallbacks& callbacks,
                      const EndfieldAppearance& appearance,
                      const std::string& light_scheme,
@@ -1226,9 +1509,10 @@ bool ApplyAppearance(const ManagementCenterCallbacks& callbacks,
   if (!callbacks.run_maintenance)
     return SetError(error, L"此入口没有部署和维护功能。");
   return Guard(error, [&] {
-    FileSnapshot appearance_file, settings_file;
+    FileSnapshot appearance_file, settings_file, page_size_file;
     appearance_file.Capture(callbacks.user_data_dir / kAppearanceFile);
     settings_file.Capture(callbacks.user_data_dir / L"weasel.custom.yaml");
+    page_size_file.Capture(callbacks.user_data_dir / L"default.custom.yaml");
     const auto operation = [&]() -> int {
       try {
         UIStyleSettings settings;
@@ -1249,7 +1533,36 @@ bool ApplyAppearance(const ManagementCenterCallbacks& callbacks,
           return 1;
         if ((light_changed || dark_changed) && !api->save_settings(settings.settings()))
           return 1;
-        if (!weasel::SaveEndfieldAppearance(appearance))
+        // Page size ownership lives in the appearance file, not in the draft:
+        // the settings window may reset its draft struct at any time, and a
+        // reset must still be able to restore an independently authored patch.
+        weasel::EndfieldAppearance saved = appearance;
+        const weasel::EndfieldAppearance persisted =
+            weasel::LoadEndfieldAppearance();
+        saved.page_size_owned = persisted.page_size_owned;
+        saved.page_size_previous = persisted.page_size_previous;
+        saved.page_size_applied = persisted.page_size_applied;
+        const bool page_size_needed =
+            weasel::ValidEndfieldPageSize(saved.candidate_count) ||
+            saved.page_size_owned != 0;
+        if (page_size_needed) {
+          const PageSizePatch patch = ReadPageSizePatch(
+              callbacks.user_data_dir / L"default.custom.yaml");
+          weasel::EndfieldPageSizeState state;
+          state.owned = saved.page_size_owned != 0;
+          state.previous = saved.page_size_previous;
+          state.applied = saved.page_size_applied;
+          const weasel::EndfieldPageSizePlan plan =
+              weasel::PlanEndfieldPageSize(state, saved.candidate_count,
+                                           patch.present, patch.value);
+          if (!SavePageSizePlan(callbacks.user_data_dir / L"default.custom.yaml",
+                                plan))
+            return 1;
+          saved.page_size_owned = plan.state.owned ? 1 : 0;
+          saved.page_size_previous = plan.state.previous;
+          saved.page_size_applied = plan.state.applied;
+        }
+        if (!weasel::SaveEndfieldAppearance(saved))
           return 1;
         return 0;
       } catch (...) {
@@ -1259,7 +1572,8 @@ bool ApplyAppearance(const ManagementCenterCallbacks& callbacks,
     const auto rollback = [&]() {
       const bool appearance_restored = appearance_file.Restore();
       const bool settings_restored = settings_file.Restore();
-      if (!appearance_restored || !settings_restored)
+      const bool page_size_restored = page_size_file.Restore();
+      if (!appearance_restored || !settings_restored || !page_size_restored)
         throw std::runtime_error("could not restore appearance files");
     };
     if (callbacks.run_maintenance(operation, rollback) != 0)

@@ -4,6 +4,7 @@
 #include "stdafx.h"
 #include <WeaselConstants.h>
 #include <EndfieldTSFIdentity.h>
+#include <resource.h>
 
 #define TEXTSERVICE_LANGID_HANT \
   MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL)
@@ -18,7 +19,10 @@
 #define TEXTSERVICE_DESC_A WEASEL_CODE_NAME
 #define TEXTSERVICE_MODEL "Apartment"
 
-#define TEXTSERVICE_ICON_INDEX 0
+// Negative icon indexes address an icon resource ID inside the TSF DLL.
+// RegisterProfile receives the DLL itself as pchIconFile, so -IDI_WEASEL is
+// the brand icon (resource 100) rather than an arbitrary enumeration index.
+#define TEXTSERVICE_ICON_INDEX (-IDI_WEASEL)
 
 void DllAddRef();
 void DllRelease();

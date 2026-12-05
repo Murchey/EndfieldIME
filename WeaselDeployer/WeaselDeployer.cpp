@@ -25,6 +25,8 @@ static int ShowHelp() {
     help.append(
         L"\n\n/manage - Open EndfieldIME management center\n"
         L"/appearance - Edit candidate appearance\n"
+        L"/install - Install (interactive scheme picker)\n"
+        L"/install-silent - Install without any window\n"
         L"/dict list - List user dictionaries\n"
         L"/dict backup <dict> - Backup a user dictionary\n"
         L"/dict restore <file> - Restore a user dictionary snapshot\n"
@@ -44,7 +46,8 @@ static int ShowHelp() {
                L"/dict export <dict> <file>\t- Export a user dictionary\n"
                L"/dict import <dict> <file>\t- Import a user dictionary\n"
                L"/sync\t\t- Sync user data\n"
-               L"/install\t\t- Install Weasel (Initial deployment)",
+               L"/install\t\t- Install Weasel (interactive scheme picker)\n"
+               L"/install-silent\t- Install Weasel without any window",
                L"Weasel Deployer", MB_ICONINFORMATION | MB_OK);
   }
   return 0;
@@ -153,6 +156,9 @@ static int Run(int argc, wchar_t* argv[]) {
     return configurator.SyncUserData();
   }
 
-  bool installing = IsOption(args.front(), L"/install") && args.size() == 1;
-  return configurator.Run(installing);
+  if (args.size() == 1 && IsOption(args.front(), L"/install"))
+    return configurator.Run(true, false);
+  if (args.size() == 1 && IsOption(args.front(), L"/install-silent"))
+    return configurator.Run(true, true);
+  return configurator.Run(false);
 }

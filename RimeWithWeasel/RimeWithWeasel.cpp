@@ -4,6 +4,7 @@
 #include <WeaselConstants.h>
 #include <WeaselStyleColor.h>
 #include <WeaselUtility.h>
+#include <EndfieldCandidateFont.h>
 
 #include <filesystem>
 #include <map>
@@ -132,6 +133,8 @@ void RimeWithWeaselHandler::Initialize() {
         }
       }
       m_base_style = m_ui->style();
+      endfield::ApplyCandidateFontToStyle(m_base_style);
+      m_ui->style() = m_base_style;
       ApplyEndfieldAppearance(m_ui->style(), m_appearance, m_current_dark_mode);
       // Warm up UI resources with finalized style to avoid first-show latency.
       m_ui->Refresh();
@@ -231,12 +234,14 @@ DWORD RimeWithWeaselHandler::RemoveSession(WeaselSessionId ipc_id) {
 }
 
 void RimeWithWeaselHandler::UpdateColorTheme(BOOL darkMode) {
+  if (!m_ui)
+    return;
+  m_current_dark_mode = darkMode != FALSE;
   RimeConfig config = {NULL};
   if (rime_api->config_open("weasel", &config)) {
-    if (m_ui) {
+    {
       _UpdateUIStyle(&config, m_ui, true);
-      m_current_dark_mode = darkMode;
-      if (darkMode) {
+      if (m_current_dark_mode) {
         const int BUF_SIZE = 255;
         char buffer[BUF_SIZE + 1] = {0};
         if (rime_api->config_get_string(&config, "style/color_scheme_dark",
@@ -246,6 +251,7 @@ void RimeWithWeaselHandler::UpdateColorTheme(BOOL darkMode) {
         }
       }
       m_base_style = m_ui->style();
+      endfield::ApplyCandidateFontToStyle(m_base_style);
     }
     rime_api->config_close(&config);
   }
@@ -257,13 +263,30 @@ void RimeWithWeaselHandler::UpdateColorTheme(BOOL darkMode) {
       _LoadAppInlinePreeditSet(pair.first, true);
       _UpdateInlinePreeditStatus(pair.first);
       ApplyEndfieldAppearance(pair.second.style, m_appearance,
-                              darkMode != FALSE);
+                              m_current_dark_mode);
       pair.second.status = status;
       pair.second.__synced = false;
       rime_api->free_status(&status);
     }
   }
-  m_ui->style() = get_session_status(m_active_session).style;
+  if (m_active_session != 0) {
+    auto active = m_session_status_map.find(m_active_session);
+    if (active != m_session_status_map.end())
+      m_ui->style() = active->second.style;
+    else
+      m_ui->style() = m_base_style;
+  } else {
+    m_ui->style() = m_base_style;
+  }
+  // No active session also needs the overlay so an in-server notification
+  // keeps the Endfield palette instead of a bare base style.
+  if (m_active_session == 0 ||
+      m_session_status_map.find(m_active_session) ==
+          m_session_status_map.end())
+    ApplyEndfieldAppearance(m_ui->style(), m_appearance, m_current_dark_mode);
+  // Repaint the in-server panel now: without content changing, Update() would
+  // early-return and a light/dark switch would only show on the next key.
+  m_ui->Refresh();
 }
 
 BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
@@ -624,6 +647,7 @@ void RimeWithWeaselHandler::_LoadSchemaSpecificSettings(
     style.current_half_icon = load_icon(config, "schema/half_icon", NULL);
   }
   // load schema icon end
+  endfield::ApplyCandidateFontToStyle(style);
   ApplyEndfieldAppearance(style, m_appearance, m_current_dark_mode);
   rime_api->config_close(&config);
 }
@@ -673,6 +697,13 @@ void RimeWithWeaselHandler::_LoadAppInlinePreeditSet(WeaselSessionId ipc_id,
       }
       rime_api->free_status(&status);
     }
+    // The product preference is additive: app_options and schema settings stay
+    // authoritative when present, while the appearance switch turns the real
+    // Rime option and TSF composition path on for everything else. Fullscreen
+    // layouts keep their own rule that inline preedit is unsupported.
+    if (m_appearance.inline_preedit &&
+        !weasel::EndfieldFullscreenLayout(session_status.style))
+      session_status.style.inline_preedit = true;
   }
   if (session_status.style.inline_preedit != inline_preedit)
     _UpdateInlinePreeditStatus(ipc_id);

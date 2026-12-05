@@ -16,6 +16,10 @@ class UIImpl {
       return;
     panel.Refresh();
   }
+  void FinishRevealForContentChange() {
+    if (panel.IsWindow())
+      panel.FinishRevealForContentChange();
+  }
   void RepositionPreview() {
     if (panel.IsWindow())
       panel.RepositionPreview();
@@ -55,6 +59,10 @@ void UI::UpdateInputPosition(RECT const& rc) {
 void UI::Update(const Context& ctx, const Status& status) {
   if (ctx_ == ctx && status_ == status)
     return;
+  // Only a new preedit/candidate/selection payload changes what the user is
+  // reading. Status-only flips (ascii mode, full shape) keep an in-flight
+  // entry reveal.
+  const bool content_changed = !(ctx_ == ctx);
   ctx_ = ctx;
   status_ = status;
   if (style_.candidate_abbreviate_length > 0) {
@@ -66,6 +74,12 @@ void UI::Update(const Context& ctx, const Status& status) {
       }
     }
   }
+  // Semantic content changed (typing, paging, selection): the in-flight entry
+  // wipe must end so the new text is immediately readable. Identical repeated
+  // updates and style/theme-only refreshes keep the reveal (or its armed
+  // state) intact.
+  if (pimpl_ && content_changed)
+    pimpl_->FinishRevealForContentChange();
   Refresh();
 }
 void UI::Refresh() {
@@ -94,8 +108,9 @@ void UI::Hide() {
 }
 void UI::Destroy(bool full) {
   if (pimpl_) {
-    if (pimpl_->panel.IsWindow())
-      pimpl_->panel.DestroyWindow();
+    // Safe for an already-destroyed (owner-closed) popup and clears its stale
+    // handle so Create() can attach a new window.
+    pimpl_->panel.DestroyWindow();
     if (full) {
       // ensure window resources and shared devices are released
       pimpl_->panel.ReleaseAllResources();
@@ -106,8 +121,9 @@ void UI::Destroy(bool full) {
 bool UI::Create(HWND parent, bool preview_mode) {
   if (pimpl_) {
     pimpl_->panel.SetPreviewMode(preview_mode);
-    pimpl_->panel.Create(parent, preview_mode);
-    return true;
+    // Report the real result: the popup may have been destroyed with its
+    // owner and need to be recreated here.
+    return pimpl_->panel.Create(parent, preview_mode) != FALSE;
   }
   pimpl_ = std::make_unique<UIImpl>(*this);
   if (!pimpl_)

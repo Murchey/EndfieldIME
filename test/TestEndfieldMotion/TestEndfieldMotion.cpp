@@ -159,7 +159,8 @@ void TestAppearanceFileDefaults() {
   weasel::EndfieldAppearance defaults;
   CHECK_EQ(defaults.motion, weasel::kEndfieldMotionFull);
   CHECK_EQ(defaults.theme, 1);
-  CHECK_EQ(defaults.color_mode, 1);
+  CHECK_EQ(defaults.color_mode, 2);
+  CHECK_EQ(defaults.layout, weasel::UIStyle::LAYOUT_HORIZONTAL);
   CHECK(defaults.contours);
 
   // File written before the motion key existed, legacy contours included.

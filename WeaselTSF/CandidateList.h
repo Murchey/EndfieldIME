@@ -70,6 +70,9 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
   HWND _GetActiveWnd();
   HRESULT _UpdateUIElement();
 
+  // Copy the latest server style into the live UI when the renderer would
+  // see a difference. Returns true when a copy happened.
+  bool _ApplyStyle();
   // for CCandidateList::EndUI(), after ending composition ||
   // WeaselTSF::_EndUI()
   void _DisposeUIWindow();

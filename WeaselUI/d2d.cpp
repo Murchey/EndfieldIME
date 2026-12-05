@@ -1,7 +1,9 @@
 #include "d2d.h"
+#include <EndfieldCandidateFont.h>
 #include <Dwmapi.h>
 #include <ShellScalingApi.h>
 #include <VersionHelpers.hpp>
+#include <dwrite_3.h>
 #include <wincodec.h>
 #include <winternl.h>
 #include <algorithm>
@@ -21,6 +23,23 @@ UINT GetDpiForWindowCompat(HWND hwnd) {
   static auto const pGetDpiForWindow = reinterpret_cast<GetDpiForWindowFunc>(
       GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
   return pGetDpiForWindow ? pGetDpiForWindow(hwnd) : 0;
+}
+
+std::wstring GetLocalizedStringEnUs(IDWriteLocalizedStrings* strings) {
+  if (!strings || strings->GetCount() == 0)
+    return {};
+  UINT32 index = 0;
+  BOOL exists = FALSE;
+  if (FAILED(strings->FindLocaleName(L"en-us", &index, &exists)) || !exists)
+    index = 0;
+  UINT32 length = 0;
+  if (FAILED(strings->GetStringLength(index, &length)) || length == 0 ||
+      length > 512)
+    return {};
+  std::vector<wchar_t> buffer(static_cast<size_t>(length) + 1, L'\0');
+  if (FAILED(strings->GetString(index, buffer.data(), length + 1)))
+    return {};
+  return std::wstring(buffer.data(), length);
 }
 }  // namespace
 
@@ -140,6 +159,7 @@ void D2D::ClearDeviceDependentCaches() {
       kv.second.format.Reset();
     }
     textFormatCache.clear();
+    candidateFontFaces.clear();
     textFormatCacheClock = 0;
   }
 }
@@ -205,6 +225,7 @@ D2D::~D2D() {
                  pPreeditFormat, pLabelFormat, pTextFormat, pCommentFormat,
                  m_pWriteFactory, m_pBrush);
   textFormatCache.clear();
+  candidateFontFaces.clear();
 }
 
 void D2D::InitDirect2D() {
@@ -449,31 +470,74 @@ PtTextFormat D2D::GetOrCreateTextFormat(const std::wstring& face,
   }
 
   if (!pFormat) {
-    // create new text format
+    // A reserved user-font alias carries a content token, not a family name.
+    // Resolve it to a private collection built from the user-data file; the
+    // font is never installed or registered system-wide.
     static const std::wstring _mainFontFace = L"_InvalidFontName_";
+    const bool candidate_alias = endfield::IsCandidateFontAlias(face);
+    std::wstring candidate_token;
+    CandidateFontFace candidate_face;
+    bool candidate_ready =
+        candidate_alias && endfield::ParseCandidateFontAlias(face, candidate_token) &&
+        ResolveCandidateFontFace(candidate_token, candidate_face);
+
     DWRITE_FONT_WEIGHT fontWeight = DWRITE_FONT_WEIGHT_NORMAL;
     DWRITE_FONT_STYLE fontStyle = DWRITE_FONT_STYLE_NORMAL;
     DWRITE_FONT_STRETCH fontStretch = DWRITE_FONT_STRETCH_NORMAL;
-    ParseFontFace(face, fontWeight, fontStyle, fontStretch);
+    std::wstring family_name;
+    if (candidate_ready) {
+      family_name = candidate_face.family_name;
+      fontWeight = candidate_face.weight;
+      fontStyle = candidate_face.style;
+      fontStretch = candidate_face.stretch;
+    } else {
+      ParseFontFace(face, fontWeight, fontStyle, fontStretch);
+      // An unavailable alias must not leak into a system family lookup.
+      family_name = candidate_alias ? L"Segoe UI" : _mainFontFace;
+    }
+
     ComPtr<IDWriteTextFormat> pFormatBase;
     HRESULT hr = m_pWriteFactory->CreateTextFormat(
-        _mainFontFace.c_str(), NULL, fontWeight, fontStyle, fontStretch,
-        point * m_dpiScaleFontPoint, L"", pFormatBase.ReleaseAndGetAddressOf());
+        family_name.c_str(),
+        candidate_ready ? candidate_face.collection.Get() : nullptr,
+        fontWeight, fontStyle, fontStretch, point * m_dpiScaleFontPoint, L"",
+        pFormatBase.ReleaseAndGetAddressOf());
+    if (FAILED(hr) && candidate_ready) {
+      // A custom collection that cannot produce a format degrades to the
+      // system face instead of failing candidate rendering.
+      candidate_ready = false;
+      family_name = L"Segoe UI";
+      fontWeight = DWRITE_FONT_WEIGHT_NORMAL;
+      fontStyle = DWRITE_FONT_STYLE_NORMAL;
+      fontStretch = DWRITE_FONT_STRETCH_NORMAL;
+      hr = m_pWriteFactory->CreateTextFormat(
+          family_name.c_str(), nullptr, fontWeight, fontStyle, fontStretch,
+          point * m_dpiScaleFontPoint, L"",
+          pFormatBase.ReleaseAndGetAddressOf());
+    }
     if (FAILED(hr) || !pFormatBase) {
       return PtTextFormat();
     }
     pFormatBase.As(&pFormat);
     pFormat->SetWordWrapping(wrap);
 
-    std::vector<std::wstring> fontFaceStrVector;
-    fontFaceStrVector = ws_split(face, L",");
-    static const std::basic_regex<wchar_t> styleorweight(
-        (L":[^:]*[^a-f0-9:]+[^:]*"), std::basic_regex<wchar_t>::icase);
-    fontFaceStrVector[0] =
-        std::regex_replace(fontFaceStrVector[0], styleorweight, L"");
-    SetFontFallback(pFormat, fontFaceStrVector);
+    if (candidate_alias) {
+      // The imported face may be Latin-only; the system fallback keeps CJK
+      // candidates readable. An unresolved alias also uses this path.
+      SetSystemFontFallback(pFormat);
+    } else {
+      std::vector<std::wstring> fontFaceStrVector;
+      fontFaceStrVector = ws_split(face, L",");
+      static const std::basic_regex<wchar_t> styleorweight(
+          (L":[^:]*[^a-f0-9:]+[^:]*"), std::basic_regex<wchar_t>::icase);
+      fontFaceStrVector[0] =
+          std::regex_replace(fontFaceStrVector[0], styleorweight, L"");
+      SetFontFallback(pFormat, fontFaceStrVector);
+    }
 
-    {
+    // Never cache a fallback produced for an unresolved alias: the user may
+    // re-import the same content later, and the existing D2D must recover.
+    if (!candidate_alias || candidate_ready) {
       std::lock_guard<std::mutex> lk(cacheMutex);
       if (textFormatCache.size() >= kMaxTextFormatCacheEntries) {
         auto oldest = std::min_element(
@@ -665,6 +729,96 @@ void D2D::SetFontFallback(PtTextFormat textFormat,
   HR(pFontFallbackBuilder->CreateFontFallback(
       pFontFallback.ReleaseAndGetAddressOf()));
   HR(textFormat->SetFontFallback(pFontFallback.Get()));
+}
+
+void D2D::SetSystemFontFallback(PtTextFormat textFormat) {
+  if (!m_pWriteFactory || !textFormat)
+    return;
+  ComPtr<IDWriteFontFallback> fallback;
+  if (FAILED(m_pWriteFactory->GetSystemFontFallback(
+          fallback.ReleaseAndGetAddressOf())))
+    return;
+  textFormat->SetFontFallback(fallback.Get());
+}
+
+bool D2D::ResolveCandidateFontFace(const std::wstring& token,
+                                   CandidateFontFace& face) {
+  if (!m_pWriteFactory || !endfield::IsCandidateFontToken(token))
+    return false;
+  {
+    std::lock_guard<std::mutex> lk(cacheMutex);
+    const auto it = candidateFontFaces.find(token);
+    if (it != candidateFontFaces.end() && it->second.collection) {
+      face = it->second;
+      return true;
+    }
+  }
+
+  std::filesystem::path font_path;
+  if (!endfield::CandidateFontPath(token, font_path))
+    return false;
+
+  // DWrite 3 provides the only public path for a private font collection.
+  // Older systems simply keep the system fallback.
+  ComPtr<IDWriteFactory3> factory3;
+  if (FAILED(m_pWriteFactory.As(&factory3)) || !factory3)
+    return false;
+
+  ComPtr<IDWriteFontFile> font_file;
+  if (FAILED(m_pWriteFactory->CreateFontFileReference(
+          font_path.c_str(), nullptr,
+          font_file.ReleaseAndGetAddressOf())))
+    return false;
+
+  ComPtr<IDWriteFontSetBuilder> set_builder;
+  if (FAILED(factory3->CreateFontSetBuilder(
+          set_builder.ReleaseAndGetAddressOf())))
+    return false;
+  ComPtr<IDWriteFontFaceReference> face_reference;
+  if (FAILED(factory3->CreateFontFaceReference(
+          font_file.Get(), 0, DWRITE_FONT_SIMULATIONS_NONE,
+          face_reference.ReleaseAndGetAddressOf())))
+    return false;
+  if (FAILED(set_builder->AddFontFaceReference(face_reference.Get())))
+    return false;
+  ComPtr<IDWriteFontSet> font_set;
+  if (FAILED(set_builder->CreateFontSet(font_set.ReleaseAndGetAddressOf())))
+    return false;
+
+  ComPtr<IDWriteFontCollection1> collection;
+  if (FAILED(factory3->CreateFontCollectionFromFontSet(
+          font_set.Get(), collection.ReleaseAndGetAddressOf())) ||
+      !collection || collection->GetFontFamilyCount() == 0)
+    return false;
+
+  ComPtr<IDWriteFontFamily> family;
+  if (FAILED(collection->GetFontFamily(0, family.ReleaseAndGetAddressOf())))
+    return false;
+  ComPtr<IDWriteLocalizedStrings> family_names;
+  if (FAILED(family->GetFamilyNames(family_names.ReleaseAndGetAddressOf())))
+    return false;
+  std::wstring family_name = GetLocalizedStringEnUs(family_names.Get());
+  if (family_name.empty())
+    return false;
+
+  ComPtr<IDWriteFont> font;
+  if (FAILED(family->GetFont(0, font.ReleaseAndGetAddressOf())))
+    return false;
+
+  CandidateFontFace resolved;
+  if (FAILED(collection.As(&resolved.collection)))
+    return false;
+  resolved.family_name = std::move(family_name);
+  resolved.weight = font->GetWeight();
+  resolved.style = font->GetStyle();
+  resolved.stretch = font->GetStretch();
+
+  {
+    std::lock_guard<std::mutex> lk(cacheMutex);
+    candidateFontFaces[token] = resolved;
+  }
+  face = std::move(resolved);
+  return true;
 }
 
 void D2D::ParseFontFace(const std::wstring& fontFaceStr,

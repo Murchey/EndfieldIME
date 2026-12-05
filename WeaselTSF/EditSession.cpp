@@ -2,6 +2,63 @@
 #include "WeaselTSF.h"
 #include "CandidateList.h"
 #include "ResponseParser.h"
+#include <InputScope.h>
+
+namespace {
+bool IsSensitiveInput(ITfContext* context, TfEditCookie cookie) {
+  GUITHREADINFO gui{sizeof(gui)};
+  if (GetGUIThreadInfo(GetCurrentThreadId(), &gui) && gui.hwndFocus) {
+    wchar_t name[32]{};
+    if (GetClassNameW(gui.hwndFocus, name, _countof(name)) &&
+        (_wcsicmp(name, L"Edit") == 0 || _wcsnicmp(name, L"RichEdit", 8) == 0) &&
+        (GetWindowLongPtrW(gui.hwndFocus, GWL_STYLE) & ES_PASSWORD))
+      return true;
+  }
+  if (!context) return false;
+  ITfReadOnlyProperty* property = nullptr;
+  // InputScope.h declares this GUID, but older SDK import libraries omit it.
+  constexpr GUID kInputScope{0x1713dd5a, 0x68e7, 0x4a5b,
+                             {0x9a, 0xf6, 0x59, 0x2a, 0x59, 0x5c, 0x77, 0x8d}};
+  if (FAILED(context->GetAppProperty(kInputScope, &property)) || !property)
+    return false;
+  TF_SELECTION selection{};
+  ULONG fetched = 0;
+  VARIANT value{};
+  if (SUCCEEDED(context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1,
+                                      &selection, &fetched)) && fetched && selection.range) {
+    property->GetValue(cookie, selection.range, &value);
+    selection.range->Release();
+  }
+  property->Release();
+  bool sensitive = false;
+  if (V_VT(&value) == VT_UNKNOWN && V_UNKNOWN(&value)) {
+    ITfInputScope* scopes = nullptr;
+    if (SUCCEEDED(V_UNKNOWN(&value)->QueryInterface(IID_PPV_ARGS(&scopes)))) {
+      InputScope* types = nullptr;
+      UINT count = 0;
+      if (SUCCEEDED(scopes->GetInputScopes(&types, &count))) {
+        for (UINT i = 0; types && i < count; ++i) {
+          switch (types[i]) {
+            case IS_PASSWORD:
+            case IS_NUMERIC_PASSWORD:
+            case IS_NUMERIC_PIN:
+            case IS_ALPHANUMERIC_PIN:
+            case IS_ALPHANUMERIC_PIN_SET:
+              sensitive = true;
+              break;
+            default:
+              break;
+          }
+        }
+      }
+      CoTaskMemFree(types);
+      scopes->Release();
+    }
+  }
+  VariantClear(&value);
+  return sensitive;
+}
+}  // namespace
 
 STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
   // get commit string from server
@@ -13,6 +70,13 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
 
   bool ok = m_client.GetResponseData(std::ref(parser));
 
+  // The config is sent with each response; the style archive is not. Restore
+  // the local inline flag from the config before applying a per-field guard.
+  if (ok) {
+    if (config.inline_preedit && IsSensitiveInput(_pEditSessionContext, ec))
+      config.inline_preedit = false;
+    _cand->style().inline_preedit = config.inline_preedit;
+  }
   _UpdateLanguageBar(_status);
 
   bool compositionEnded = false;

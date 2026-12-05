@@ -18,13 +18,54 @@ inline constexpr int kEndfieldMotionLight = 1;
 inline constexpr int kEndfieldMotionFull = 2;
 inline constexpr int kEndfieldMotionDefault = kEndfieldMotionFull;
 
+// Page size patch range for Rime's menu/page_size. Zero means "follow the
+// deployed configuration"; only 1..9 are patched.
+inline constexpr int kEndfieldCandidateCountInherit = 0;
+inline constexpr int kEndfieldCandidateCountMin = 1;
+inline constexpr int kEndfieldCandidateCountMax = 9;
+
+// Default accent for text-only candidate highlighting, 0xRRGGBB.
+inline constexpr int kEndfieldHighlightRgb = 0xfffa00;
+
+inline bool ValidEndfieldCandidateCount(int count) {
+  return count == kEndfieldCandidateCountInherit ||
+         (count >= kEndfieldCandidateCountMin &&
+          count <= kEndfieldCandidateCountMax);
+}
+
+inline bool EndfieldFullscreenLayout(const UIStyle& s) {
+  return s.layout_type == UIStyle::LAYOUT_VERTICAL_FULLSCREEN ||
+         s.layout_type == UIStyle::LAYOUT_HORIZONTAL_FULLSCREEN ||
+         s.layout_type == UIStyle::LAYOUT_VERTICAL_TEXT_FULLSCREEN;
+}
+
 struct EndfieldAppearance {
   int theme = 1;       // Endfield / classic
-  int color_mode = 1;  // System / Light / Dark, new profiles start light
+  int color_mode = 2;  // System / Light / Dark, new profiles start dark
   int font_point = 0;  // 0 inherits the Weasel style
-  int layout = -1;     // -1 inherits the Weasel style
+  int layout = UIStyle::LAYOUT_HORIZONTAL;  // -1 inherits the scheme style
   bool contours = true;
   int motion = kEndfieldMotionDefault;
+  // Product-wide inline preedit, off by default. Enabling it turns on the real
+  // Rime option and the TSF composition path; app_options still win and
+  // password fields are suppressed by the client.
+  bool inline_preedit = false;
+  // Highlight the current candidate with text color only: no background plate,
+  // no border and no mark. The choice is encoded in the existing serialized
+  // UIStyle color fields below, so the wire format and renderer stay unchanged.
+  bool text_only_highlight = false;
+  // 0xRRGGBB accent used by text_only_highlight. Zero means transparent.
+  int highlight_rgb = kEndfieldHighlightRgb;
+  // Rime menu/page_size patch: 0 follows the deployed configuration (no patch),
+  // 1..9 writes patch/menu/page_size into default.custom.yaml.
+  int candidate_count = kEndfieldCandidateCountInherit;
+  // Internal bookkeeping for that patch, never shown by a settings surface:
+  // which value this product wrote and which user-authored value it replaced.
+  // A count of 0 restores the captured value (or removes only our own key) so
+  // an independent patch is never destroyed.
+  int page_size_owned = 0;
+  int page_size_previous = -1;
+  int page_size_applied = -1;
 };
 
 inline constexpr wchar_t kAppearanceFile[] = L"endfield.appearance.yaml";
@@ -57,7 +98,13 @@ inline bool ValidEndfieldAppearance(const EndfieldAppearance& p) {
          p.color_mode <= 2 &&
          (p.font_point == 0 || (p.font_point >= 8 && p.font_point <= 72)) &&
          p.layout >= -1 && p.layout < UIStyle::LAYOUT_TYPE_LAST &&
-         p.motion >= kEndfieldMotionOff && p.motion <= kEndfieldMotionFull;
+         p.motion >= kEndfieldMotionOff && p.motion <= kEndfieldMotionFull &&
+         p.highlight_rgb >= 0 && p.highlight_rgb <= 0xffffff &&
+         ValidEndfieldCandidateCount(p.candidate_count) &&
+         (p.page_size_owned == 0 || p.page_size_owned == 1) &&
+         p.page_size_previous >= -1 && p.page_size_previous <= 999 &&
+         p.page_size_applied >= -1 &&
+         p.page_size_applied <= kEndfieldCandidateCountMax;
 }
 
 // This product-specific file only uses a flat mapping of integer scalars.
@@ -72,15 +119,31 @@ inline EndfieldAppearance ReadEndfieldAppearance(std::istream& in) {
   std::istringstream lines(
       std::string(payload, static_cast<size_t>(in.gcount())));
   EndfieldAppearance p;
-  int version = 0, contours = 1;
+  int version = 0, contours = 1, inline_preedit = 0, text_only_highlight = 0;
   unsigned seen = 0;
-  constexpr std::string_view keys[] = {"version",    "theme",
-                                       "color_mode", "font_point",
-                                       "layout",     "contours",
-                                       "motion"};
-  int* values[] = {&version,      &p.theme,  &p.color_mode,
-                   &p.font_point, &p.layout, &contours,
-                   &p.motion};
+  // New keys are optional so files written by older builds keep their former
+  // meaning; old builds ignore these keys in the same way.
+  constexpr std::string_view keys[] = {
+      "version",       "theme",      "color_mode",     "font_point",
+      "layout",        "contours",   "motion",         "inline_preedit",
+      "text_only_highlight",         "highlight_rgb",  "candidate_count",
+      "page_size_owned",             "page_size_previous",
+      "page_size_applied"};
+  int* values[] = {&version,
+                   &p.theme,
+                   &p.color_mode,
+                   &p.font_point,
+                   &p.layout,
+                   &contours,
+                   &p.motion,
+                   &inline_preedit,
+                   &text_only_highlight,
+                   &p.highlight_rgb,
+                   &p.candidate_count,
+                   &p.page_size_owned,
+                   &p.page_size_previous,
+                   &p.page_size_applied};
+  constexpr unsigned kKeyCount = sizeof(keys) / sizeof(keys[0]);
   auto trim = [](std::string_view v) -> std::string_view {
     const auto first = v.find_first_not_of(" \t\r");
     if (first == v.npos)
@@ -97,7 +160,7 @@ inline EndfieldAppearance ReadEndfieldAppearance(std::istream& in) {
       return {};
     const auto key = trim(v.substr(0, colon));
     const auto value = trim(v.substr(colon + 1));
-    for (unsigned i = 0; i < 7; ++i) {
+    for (unsigned i = 0; i < kKeyCount; ++i) {
       if (keys[i] != key)
         continue;
       if ((seen & (1u << i)) || value.empty())
@@ -110,10 +173,13 @@ inline EndfieldAppearance ReadEndfieldAppearance(std::istream& in) {
       break;
     }
   }
-  if (version != 1 || !ValidEndfieldAppearance(p) || contours < 0 ||
-      contours > 1)
+  if (inline_preedit < 0 || inline_preedit > 1 ||
+      text_only_highlight < 0 || text_only_highlight > 1 || version != 1 ||
+      !ValidEndfieldAppearance(p) || contours < 0 || contours > 1)
     return {};
   p.contours = contours != 0;
+  p.inline_preedit = inline_preedit != 0;
+  p.text_only_highlight = text_only_highlight != 0;
   return p;
 }
 
@@ -129,7 +195,14 @@ inline void WriteEndfieldAppearance(std::ostream& out,
   out << "version: 1\ntheme: " << p.theme
       << "\ncolor_mode: " << p.color_mode << "\nfont_point: " << p.font_point
       << "\nlayout: " << p.layout << "\ncontours: " << int(p.contours)
-      << "\nmotion: " << p.motion << '\n';
+      << "\nmotion: " << p.motion
+      << "\ninline_preedit: " << int(p.inline_preedit)
+      << "\ntext_only_highlight: " << int(p.text_only_highlight)
+      << "\nhighlight_rgb: " << p.highlight_rgb
+      << "\ncandidate_count: " << p.candidate_count
+      << "\npage_size_owned: " << p.page_size_owned
+      << "\npage_size_previous: " << p.page_size_previous
+      << "\npage_size_applied: " << p.page_size_applied << '\n';
 }
 
 inline bool SaveEndfieldAppearance(const EndfieldAppearance& p,
@@ -170,6 +243,13 @@ inline constexpr int EndfieldAbgr(unsigned rgb) {
                           (rgb & 0xff00u) | ((rgb >> 16) & 0xffu));
 }
 
+// Inverse of EndfieldAbgr for the appearance IPC body: 0xAABBGGRR -> 0xRRGGBB.
+inline constexpr unsigned EndfieldRgbFromAbgr(int color) {
+  return ((static_cast<unsigned>(color) & 0xffu) << 16) |
+         (static_cast<unsigned>(color) & 0xff00u) |
+         ((static_cast<unsigned>(color) >> 16) & 0xffu);
+}
+
 // high_contrast is injectable so tests can prove the system high-contrast
 // path keeps the base palette, while production call sites keep the default.
 inline void ApplyEndfieldAppearance(
@@ -180,6 +260,8 @@ inline void ApplyEndfieldAppearance(
   s.endfield_theme = 0;
   s.endfield_contours = false;
   s.endfield_motion = kEndfieldMotionDefault;
+  s.endfield_text_only_highlight = false;
+  s.endfield_highlight_color = 0;
   if (!ValidEndfieldAppearance(p))
     return;
   // Motion is a transport concern and stays available even when the Endfield
@@ -187,12 +269,20 @@ inline void ApplyEndfieldAppearance(
   // preference is palette-independent; which reveal a renderer paints for the
   // classic skin is its own explicit decision.
   s.endfield_motion = NormalizeEndfieldMotion(p.motion);
+  if (p.theme == 1) {
+    if (p.font_point && s.font_point > 0)
+      s.font_point = p.font_point;
+    if (p.layout >= 0)
+      s.layout_type = static_cast<UIStyle::LayoutType>(p.layout);
+  }
+  // Inline preedit is a product preference, so it enables the real composition
+  // path independently of the palette. It is additive: an explicit base style
+  // or app option is never cleared here, and fullscreen layouts keep their own
+  // rule that inline preedit is unsupported.
+  if (p.inline_preedit && !EndfieldFullscreenLayout(s))
+    s.inline_preedit = true;
   if (p.theme != 1)
     return;
-  if (p.font_point && s.font_point > 0)
-    s.font_point = p.font_point;
-  if (p.layout >= 0)
-    s.layout_type = static_cast<UIStyle::LayoutType>(p.layout);
   if (high_contrast)
     return;
 
@@ -217,6 +307,16 @@ inline void ApplyEndfieldAppearance(
       s.hilited_candidate_border_color = 0;
   s.shadow_color = s.hilited_shadow_color = s.candidate_shadow_color =
       s.hilited_candidate_shadow_color = 0;
+  // Text-only highlighting is an explicit render choice, not a palette
+  // rewrite: the panel skips the plate, the border and the mark and paints the
+  // selected text with the accent. Keeping the palette intact means turning the
+  // option off restores the scheme exactly, and high contrast (which returned
+  // above) keeps the system colors.
+  if (p.text_only_highlight) {
+    s.endfield_text_only_highlight = true;
+    s.endfield_highlight_color =
+        EndfieldAbgr(static_cast<unsigned>(p.highlight_rgb));
+  }
   // Preserve disabled pagination and candidate labels from the base theme.
   if (s.prevpage_color & 0xff000000u)
     s.prevpage_color = ink;
@@ -246,6 +346,30 @@ inline bool ApplyEndfieldAppearanceIPCEntry(UIStyle& s,
       s.endfield_motion = static_cast<int>(value[0] - L'0');
     return true;
   }
+  if (name == L"text_only") {
+    if (value == L"0" || value == L"1")
+      s.endfield_text_only_highlight = value == L"1";
+    return true;
+  }
+  if (name == L"highlight") {
+    // Decimal 0xRRGGBB; reject anything that is not a bounded digit run.
+    unsigned rgb = 0;
+    bool valid = !value.empty();
+    for (const wchar_t digit : value) {
+      if (digit < L'0' || digit > L'9') {
+        valid = false;
+        break;
+      }
+      rgb = rgb * 10 + static_cast<unsigned>(digit - L'0');
+      if (rgb > 0xffffffu) {
+        valid = false;
+        break;
+      }
+    }
+    if (valid)
+      s.endfield_highlight_color = EndfieldAbgr(rgb);
+    return true;
+  }
   return false;
 }
 
@@ -265,6 +389,14 @@ inline std::wstring EndfieldAppearanceIPCBody(const UIStyle& s) {
   body += L"\nappearance.motion=";
   body += static_cast<wchar_t>(L'0' + motion);
   body += L'\n';
+  // The overlay fields are outside the archive, so the text-only choice needs
+  // its own additive keys. Only emit them when active: the historical body
+  // stays byte-for-byte identical for sessions that never enabled the option.
+  if (s.endfield_text_only_highlight) {
+    body += L"appearance.text_only=1\nappearance.highlight=";
+    body += std::to_wstring(EndfieldRgbFromAbgr(s.endfield_highlight_color));
+    body += L'\n';
+  }
   return body;
 }
 

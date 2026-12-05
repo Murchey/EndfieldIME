@@ -27,6 +27,8 @@ void Styler::Store(weasel::Deserializer::KeyType const& key,
   sty.endfield_theme = 0;
   sty.endfield_contours = false;
   sty.endfield_motion = kEndfieldMotionDefault;
+  sty.endfield_text_only_highlight = false;
+  sty.endfield_highlight_color = 0;
   std::wstringstream ss(value);
   boost::archive::text_wiarchive ia(ss);
 

@@ -185,7 +185,7 @@ try {
   foreach ($path in @('include/rime_api.h', 'lib/rime.lib', 'lib64/rime.lib',
       'lib/WinSparkle.lib', 'lib64/WinSparkle.lib', 'output/rime.dll',
       'output/Win32/rime.dll', 'output/WinSparkle.dll', 'output/Win32/WinSparkle.dll', 'output/WinSparkle-COPYING.txt',
-      'output/data/essay.txt', 'output/rime-install.bat')) { Require-File $path }
+      'output/rime-install.bat')) { Require-File $path }
   Require-File (Join-Path $env:BOOST_ROOT 'boost/version.hpp')
   if (-not (Get-ChildItem 'output/data/opencc' -Filter 'TSCharacters.ocd*' -File -ErrorAction SilentlyContinue)) {
     throw 'Missing OpenCC data from the Rime build.'
@@ -203,7 +203,11 @@ try {
   $listing = & $sevenZip l -slt $source
   if ($LASTEXITCODE -ne 0) { throw '7-Zip could not list the freshly built NSIS installer.' }
   . (Join-Path $PSScriptRoot 'Release-Payload.ps1')
-  Assert-InstallerListing $listing
+  $bundleRoot = (Resolve-Path -LiteralPath 'output/bundled-data').Path
+  $bundle = @(Get-ChildItem -LiteralPath $bundleRoot -Recurse -File | ForEach-Object {
+    $_.FullName.Substring($bundleRoot.Length + 1)
+  })
+  Assert-InstallerListing $listing -BundledPaths $bundle
 
   $pdbs = @(Get-ChildItem 'output' -Filter '*.pdb' -Recurse -File | ForEach-Object {
     $_.FullName.Substring((Join-Path $repo 'output').Length + 1)

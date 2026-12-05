@@ -111,8 +111,14 @@ WeaselPanel::WeaselPanel(UI& ui)
                        STATUS_ICON_SIZE, STATUS_ICON_SIZE, LR_SHARED);
 }
 
+bool WeaselPanel::_IsOwnWindow(HWND hwnd) const {
+  return hwnd && ::IsWindow(hwnd) &&
+         reinterpret_cast<WeaselPanel*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA)) ==
+             this;
+}
+
 BOOL WeaselPanel::IsWindow() const {
-  return ::IsWindow(m_hWnd);
+  return _IsOwnWindow(m_hWnd);
 }
 
 HWND WeaselPanel::hwnd() const {
@@ -153,9 +159,9 @@ bool WeaselPanel::IsCountingDown() const {
 }
 
 void WeaselPanel::ShowWindow(int nCmdShow) {
-  if (IsLoaderLockHeld())
+  if (IsLoaderLockHeld() || !IsWindow())
     return;
-  const bool was_visible = m_hWnd && IsWindowVisible(m_hWnd);
+  const bool was_visible = IsWindowVisible(m_hWnd);
   if (nCmdShow == SW_HIDE) {
     m_revealArmed = false;
     m_revealShown = false;
@@ -186,12 +192,17 @@ void WeaselPanel::DestroyWindow() {
   if (m_pD2D) {
     if (IsLoaderLockHeld()) {
       D2D::DeferRelease(std::move(m_pD2D));
-    } else {
-      m_pD2D->ReleaseWindowResources();
+      m_hWnd = nullptr;
+      return;
     }
+    m_pD2D->ReleaseWindowResources();
   }
-  ::DestroyWindow(m_hWnd);
+  // The owner may already have destroyed the popup; the handle may even have
+  // been recycled, so only destroy what is still ours.
+  const HWND hwnd = m_hWnd;
   m_hWnd = nullptr;
+  if (_IsOwnWindow(hwnd))
+    ::DestroyWindow(hwnd);
 }
 
 void WeaselPanel::ReleaseAllResources() {
@@ -212,7 +223,7 @@ void WeaselPanel::ReleaseAllResources() {
 }
 
 void WeaselPanel::MoveTo(RECT rc) {
-  if (!m_hWnd || !m_layout || !m_pD2D || IsLoaderLockHeld())
+  if (!IsWindow() || !m_layout || !m_pD2D || IsLoaderLockHeld())
     return;
   m_redraw_by_monitor_change = false;
   bool should_reset_sticky =
@@ -347,10 +358,18 @@ void WeaselPanel::_UpdateHideCandidates() {
 }
 
 void WeaselPanel::Refresh() {
-  if (!m_hWnd || IsLoaderLockHeld())
+  if (IsLoaderLockHeld())
     return;
-  if (m_revealActive)
-    _FinishReveal();
+  if (!m_hWnd) {
+    return;
+  }
+  if (!_IsOwnWindow(m_hWnd)) {
+    // The owning window destroyed this popup behind our back, or the handle
+    // was recycled by an unrelated window. Do not keep it: Create() must be
+    // allowed to attach a fresh popup.
+    m_hWnd = nullptr;
+    return;
+  }
   if (!m_pD2D)
     m_pD2D = std::make_shared<D2D>(m_style);
   m_pD2D->AttachWindow(m_hWnd);
@@ -358,7 +377,25 @@ void WeaselPanel::Refresh() {
       (m_ostyle != m_style || !m_pD2D->pTextFormat))
     m_pD2D->InitDirectWriteResources();
   m_ostyle = m_style;
+  const int previous_candidates = m_candidateCount;
   _UpdateHideCandidates();
+  // A refresh that keeps the same candidates (position, DPI, layout, theme
+  // palette) must not cut an entry reveal short: the wipe is still showing
+  // content the user has already seen. Semantic content changes end it in
+  // UI::Update before this refresh. Finish here only when there is nothing
+  // left to reveal or the motion gate closed (classic theme / animations off).
+  if (m_revealActive &&
+      (m_candidateCount == 0 || !m_style.endfield_theme ||
+       EndfieldRevealDurationMs(m_style) == 0)) {
+    _FinishReveal();
+  } else if (previous_candidates == 0 && m_candidateCount > 0 &&
+             !m_revealShown && m_style.endfield_theme &&
+             IsWindowVisible(m_hWnd)) {
+    // Some hosts show the panel on the first preedit frame and deliver the
+    // first candidates a moment later. The list is appearing now, so play the
+    // entry wipe even though the window was already visible.
+    m_revealArmed = true;
+  }
   auto hr = m_pD2D->direct3dDevice
                 ? m_pD2D->direct3dDevice->GetDeviceRemovedReason()
                 : DXGI_ERROR_DEVICE_REMOVED;
@@ -381,8 +418,13 @@ void WeaselPanel::Refresh() {
   RedrawWindow();
 }
 
+void WeaselPanel::FinishRevealForContentChange() {
+  if (m_revealActive)
+    _FinishReveal();
+}
+
 void WeaselPanel::RepositionPreview() {
-  if (!m_hWnd || !m_preview_mode || m_preview_detached || !m_parent ||
+  if (!IsWindow() || !m_preview_mode || m_preview_detached || !m_parent ||
       !m_layout)
     return;
   RECT parent_rect{};
@@ -402,8 +444,19 @@ BOOL WeaselPanel::Create(HWND parent, bool preview_mode) {
   if (IsLoaderLockHeld())
     return FALSE;
   D2D::ReleaseDeferred();
-  if (m_hWnd)
-    return !!m_hWnd;
+  if (_IsOwnWindow(m_hWnd))
+    return TRUE;
+  if (m_hWnd) {
+    // The owner window destroyed this popup (or the handle was recycled).
+    // Clear the stale state so a fresh popup can be created for the next
+    // composition instead of failing every later Create().
+    m_hWnd = nullptr;
+    m_layout.reset();
+    ++m_layoutGeneration;
+    m_refreshPending = false;
+    m_revealArmed = m_revealShown = m_revealActive = false;
+    m_lastWindowWidth = m_lastWindowHeight = -1;
+  }
   m_parent = parent;
   m_preview_mode = preview_mode;
   m_preview_positioned = false;
@@ -694,6 +747,11 @@ bool WeaselPanel::_DrawCandidates() {
   PtTextFormat& txtFormat = m_pD2D->pTextFormat;
   PtTextFormat& labeltxtFormat = m_pD2D->pLabelFormat;
   PtTextFormat& commenttxtFormat = m_pD2D->pCommentFormat;
+  // Text-only highlighting paints the accent on the selected text and nothing
+  // else. The system high-contrast palette always wins, including when the
+  // switch is flipped while this panel is already live.
+  const bool text_only =
+      m_style.endfield_text_only_highlight && !EndfieldHighContrast();
   auto padx = DPI_SCALE(m_style.hilite_padding_x);
   auto pady = DPI_SCALE(m_style.hilite_padding_y);
   const auto hilitefunc = [&](int i, uint32_t back_color, uint32_t shadow_color,
@@ -707,13 +765,15 @@ bool WeaselPanel::_DrawCandidates() {
     if (i == m_hoverIndex)
       continue;
     bool hilited = (i == highlighted);
+    if (text_only && hilited)
+      continue;  // no plate shadow in text-only mode
     int shadow_color = hilited ? m_style.hilited_candidate_shadow_color
                                : m_style.candidate_shadow_color;
     if (COLORNOTTRANSPARENT(shadow_color))
       hilitefunc(i, 0, shadow_color, 0);
     drawn = true;
   }
-  if (m_hoverIndex >= 0 && m_hoverIndex < m_candidateCount) {
+  if (!text_only && m_hoverIndex >= 0 && m_hoverIndex < m_candidateCount) {
     hilitefunc(m_hoverIndex,
                HALF_ALPHA_COLOR(m_style.hilited_candidate_back_color),
                HALF_ALPHA_COLOR(m_style.hilited_candidate_shadow_color),
@@ -734,12 +794,20 @@ bool WeaselPanel::_DrawCandidates() {
   };
   for (auto i = 0; i < m_candidateCount; i++) {
     bool hilited = (i == highlighted);
+    // Text-only mode keeps the palette's hover/selection colors out of the
+    // chrome: the selected (and hovered) candidate gets the accent text while
+    // label and comment keep their secondary color.
+    const bool accent = text_only && (hilited || i == m_hoverIndex);
     int label_text_color =
-        hilited ? m_style.hilited_label_text_color : m_style.label_text_color;
-    int candidate_text_color = hilited ? m_style.hilited_candidate_text_color
-                                       : m_style.candidate_text_color;
-    int comment_text_color = hilited ? m_style.hilited_comment_text_color
-                                     : m_style.comment_text_color;
+        hilited && !text_only ? m_style.hilited_label_text_color
+                              : m_style.label_text_color;
+    int candidate_text_color =
+        accent ? m_style.endfield_highlight_color
+               : (hilited ? m_style.hilited_candidate_text_color
+                          : m_style.candidate_text_color);
+    int comment_text_color =
+        hilited && !text_only ? m_style.hilited_comment_text_color
+                              : m_style.comment_text_color;
     int back_color = hilited ? m_style.hilited_candidate_back_color
                              : m_style.candidate_back_color;
     int border_color = hilited ? m_style.hilited_candidate_border_color
@@ -747,8 +815,11 @@ bool WeaselPanel::_DrawCandidates() {
     // Only the actionable selected candidate gets the Endfield cut. Keep
     // the existing text positions and hit target independent of the shape.
     const auto rect = _GetInflatedCandRect(i);
-    if (!hilited || !m_style.endfield_theme || COLORTRANSPARENT(back_color) ||
-        !_DrawEndfieldSelection(rect, back_color))
+    if (text_only && hilited) {
+      // No plate, border or cut: the accent on the text is the only highlight.
+    } else if (!hilited || !m_style.endfield_theme ||
+               COLORTRANSPARENT(back_color) ||
+               !_DrawEndfieldSelection(rect, back_color))
       hilitefunc(i, back_color, 0, border_color, m_style.border);
     if (i >= 0 && i < (int)labels.size()) {
       auto rc = m_layout->GetCandidateLabelRect(i);
@@ -768,7 +839,8 @@ bool WeaselPanel::_DrawCandidates() {
     drawn = true;
   }
   // draw highlight mark
-  if (COLORNOTTRANSPARENT(m_style.hilited_mark_color) && highlighted >= 0) {
+  if (!text_only && COLORNOTTRANSPARENT(m_style.hilited_mark_color) &&
+      highlighted >= 0) {
     CRect rc = _GetInflatedCandRect(highlighted);
     if (!m_style.mark_text.empty()) {
       int vgap =
@@ -1454,6 +1526,10 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
       return 0;
     case WM_NCDESTROY:
       SetWindowLongPtr(hwnd, GWLP_USERDATA, 0);
+      // The host may destroy an owned popup without going through
+      // DestroyWindow(); never leave a recycled handle in m_hWnd.
+      if (m_hWnd == hwnd)
+        m_hWnd = nullptr;
       return DefWindowProc(hwnd, uMsg, wParam, lParam);
     case WM_MOUSEMOVE:
       if (m_revealActive) { _FinishReveal(); RedrawWindow(); }
@@ -1491,7 +1567,12 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
       return 0;
     case WM_SETTINGCHANGE:
     case WM_THEMECHANGED:
-      _FinishReveal();
+      // A palette switch alone is not new content: keep an in-flight entry
+      // wipe going. If the system motion switch was turned off, however, the
+      // reveal must finish immediately instead of playing with animations
+      // disabled.
+      if (m_revealActive && EndfieldRevealDurationMs(m_style) == 0)
+        _FinishReveal();
       Refresh();
       return 0;
     case WM_TIMER:

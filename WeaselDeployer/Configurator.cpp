@@ -7,6 +7,8 @@
 #include "DictManagementDialog.h"
 #include "EndfieldSettingsWindow.h"
 #include "ManagementCenter.h"
+#include "ManagementService.h"
+#include <EndfieldUserData.h>
 #include <WeaselConstants.h>
 #include <WeaselIPC.h>
 #include <WeaselIPCData.h>
@@ -18,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include "WeaselDeployer.h"
 
 namespace {
@@ -119,7 +122,53 @@ static bool configure_ui(RimeLeversApi* api,
   return false;
 }
 
-int Configurator::Run(bool installing) {
+int Configurator::Run(bool installing, bool silent) {
+  if (installing) {
+    weasel::deployer::ManagementCenterCallbacks callbacks =
+        MakeCallbacks(silent);
+
+    if (silent) {
+      // A silent installation must never open a window. Migrate any stale
+      // schema ids so the switcher keeps working after an upgrade, then deploy.
+      bool applied = false;
+      std::wstring status;
+      std::wstring error;
+      if (!weasel::deployer::ReconcileSchemaSelection(callbacks, &applied,
+                                                      &status, &error)) {
+        // A silent install must not hide a failed schema migration behind a
+        // successful deploy: the switcher would still list retired schemes.
+        LOG(ERROR) << "Could not reconcile schema selection: "
+                   << wtou8(error);
+        return 1;
+      }
+      if (applied)
+        LOG(INFO) << "Migrated schema selection: " << wtou8(status);
+      return applied ? 0 : UpdateWorkspace(false, false);
+    }
+
+    std::vector<std::string> selected;
+    const INT_PTR picked =
+        weasel::deployer::ShowEndfieldInstallPicker(nullptr, callbacks,
+                                                    &selected);
+    if (picked == IDOK)
+      return selected.empty() ? UpdateWorkspace(false, false) : 0;
+
+    // The picker was skipped or could not open. Keep a resolvable selection,
+    // migrate stale ids, and deploy anyway: the installer has already copied
+    // files, so completing the installation is safer than leaving it half done.
+    bool applied = false;
+    std::wstring status;
+    std::wstring error;
+    if (!weasel::deployer::ReconcileSchemaSelection(callbacks, &applied,
+                                                    &status, &error)) {
+      if (!error.empty())
+        MessageBoxW(nullptr, error.c_str(), WEASEL_PRODUCT_NAME,
+                    MB_OK | MB_ICONWARNING);
+      return 1;
+    }
+    return applied ? 0 : UpdateWorkspace(false, false);
+  }
+
   RimeModule* levers = rime_get_api()->find_module("levers");
   if (!levers)
     return 1;
@@ -132,20 +181,15 @@ int Configurator::Run(bool installing) {
   RimeSwitcherSettings* switcher_settings = api->switcher_settings_init();
   UIStyleSettings ui_style_settings;
 
-  bool skip_switcher_settings =
-      installing && !api->is_first_run((RimeCustomSettings*)switcher_settings);
-  bool skip_ui_style_settings =
-      installing && !api->is_first_run(ui_style_settings.settings());
-
-  (skip_switcher_settings ||
-   configure_switcher(api, switcher_settings, &reconfigured)) &&
-      (skip_ui_style_settings ||
-       configure_ui(api, &ui_style_settings, &reconfigured));
+  // Classic entry point: the old scheme and style dialogs stay available from
+  // the advanced settings page, but the installer never shows them.
+  configure_switcher(api, switcher_settings, &reconfigured) &&
+      configure_ui(api, &ui_style_settings, &reconfigured);
 
   api->custom_settings_destroy((RimeCustomSettings*)switcher_settings);
 
-  if (installing || reconfigured) {
-    return UpdateWorkspace(reconfigured);
+  if (reconfigured) {
+    return UpdateWorkspace(true);
   }
   return 0;
 }
@@ -190,6 +234,184 @@ class MaintenanceScope {
   bool ready_ = false;
 };
 
+struct PendingUserDataMove {
+  weasel::userdata::MovePlan plan;
+  fs::path previous_dir;
+  std::wstring previous_registry_value;
+  bool previous_registry_present = false;
+  std::unique_ptr<MaintenanceScope> maintenance;
+};
+
+bool ReadRegisteredUserDir(std::wstring* value,
+                           bool* present,
+                           std::wstring* error) {
+  *present = false;
+  value->clear();
+  WCHAR buffer[32767] = {0};
+  DWORD size = sizeof(buffer);
+  DWORD type = 0;
+  const LSTATUS status = RegGetValueW(HKEY_CURRENT_USER, WEASEL_REG_KEY,
+                                      L"RimeUserDir", RRF_RT_REG_SZ, &type,
+                                      buffer, &size);
+  if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND)
+    return true;
+  if (status == ERROR_SUCCESS) {
+    if (type != REG_SZ) {
+      if (error)
+        *error = L"当前 RimeUserDir 不是字符串值，未修改。";
+      return false;
+    }
+    if (buffer[0] != L'\0') {
+      *value = buffer;
+      *present = true;
+    }
+    return true;
+  }
+  if (error)
+    *error = L"无法读取当前 RimeUserDir：\n" +
+             weasel::userdata::FormatWin32Error(status);
+  return false;
+}
+
+bool SetRegisteredUserDirValue(const std::wstring& value,
+                                     std::wstring* error) {
+  HKEY key = nullptr;
+  LSTATUS status =
+      RegCreateKeyExW(HKEY_CURRENT_USER, WEASEL_REG_KEY, 0, nullptr, 0,
+                      KEY_SET_VALUE, nullptr, &key, nullptr);
+  if (status != ERROR_SUCCESS) {
+    if (error)
+      *error = L"无法打开 EndfieldIME 注册表项：\n" +
+               weasel::userdata::FormatWin32Error(status);
+    return false;
+  }
+  status = RegSetValueExW(key, L"RimeUserDir", 0, REG_SZ,
+                          reinterpret_cast<const BYTE*>(value.c_str()),
+                          static_cast<DWORD>((value.size() + 1) *
+                                             sizeof(wchar_t)));
+  RegCloseKey(key);
+  if (status != ERROR_SUCCESS) {
+    if (error)
+      *error = L"无法写入 RimeUserDir：\n" +
+               weasel::userdata::FormatWin32Error(status);
+    return false;
+  }
+  return true;
+}
+
+bool SetRegisteredUserDir(const fs::path& directory, std::wstring* error) {
+  return SetRegisteredUserDirValue(directory.wstring(), error);
+}
+
+bool DeleteRegisteredUserDir(std::wstring* error) {
+  const LSTATUS status =
+      RegDeleteKeyValueW(HKEY_CURRENT_USER, WEASEL_REG_KEY, L"RimeUserDir");
+  if (status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND ||
+      status == ERROR_PATH_NOT_FOUND)
+    return true;
+  if (error)
+    *error = L"无法恢复 RimeUserDir 注册表值：\n" +
+             weasel::userdata::FormatWin32Error(status);
+  return false;
+}
+
+std::wstring UserDataMoveStatus(const weasel::userdata::MovePlan& plan,
+                                const fs::path& previous_dir) {
+  return weasel::userdata::MovePlanSummary(plan) +
+         L"\n新位置：" + plan.destination.wstring() +
+         L"\n原位置保留：" + previous_dir.wstring();
+}
+
+// Starts a move transaction. The input service stays in maintenance mode until
+// the caller closes the settings window and finishes the deployment, because
+// the settings window and this process still hold Rime objects created with the
+// old directory.
+int BeginUserDataMove(const fs::path& source,
+                      const fs::path& destination,
+                      PendingUserDataMove* pending,
+                      bool* active,
+                      std::wstring* status,
+                      std::wstring* error) {
+  if (active && *active) {
+    if (error)
+      *error = L"用户目录迁移已在进行，请先关闭设置窗口。";
+    return 1;
+  }
+  *active = false;
+  if (error)
+    error->clear();
+  if (status)
+    status->clear();
+  if (!pending || source.empty() || destination.empty()) {
+    if (error)
+      *error = L"用户目录迁移参数为空。";
+    return 1;
+  }
+
+  weasel::userdata::MovePlan plan;
+  std::wstring plan_error;
+  if (!weasel::userdata::BuildMovePlan(source, destination, &plan,
+                                       &plan_error)) {
+    if (error)
+      *error = plan_error;
+    return 1;
+  }
+
+  std::wstring previous_value;
+  bool previous_present = false;
+  std::wstring registry_error;
+  if (!ReadRegisteredUserDir(&previous_value, &previous_present,
+                             &registry_error)) {
+    if (error)
+      *error = registry_error;
+    return 1;
+  }
+
+  auto maintenance = std::make_unique<MaintenanceScope>();
+  if (!maintenance->ready()) {
+    if (error)
+      *error = L"输入服务正忙，未能进入维护模式；用户目录未修改。";
+    return 1;
+  }
+
+  std::wstring copy_error;
+  if (!weasel::userdata::ExecuteMovePlan(plan, &copy_error)) {
+    const bool resumed = maintenance->Finish();
+    if (error) {
+      *error = copy_error;
+      if (!resumed)
+        *error += L"\n输入服务未确认恢复，请重新启动 EndfieldIME。";
+    }
+    return 1;
+  }
+
+  std::wstring write_error;
+  if (!SetRegisteredUserDir(destination, &write_error)) {
+    std::wstring cleanup_error;
+    if (!weasel::userdata::RemoveMovePlanCopies(plan, &cleanup_error) &&
+        error) {
+      write_error += L"\n" + cleanup_error;
+    }
+    const bool resumed = maintenance->Finish();
+    if (error) {
+      *error = write_error;
+      if (!resumed)
+        *error += L"\n输入服务未确认恢复，请重新启动 EndfieldIME。";
+    }
+    return 1;
+  }
+
+  pending->plan = std::move(plan);
+  pending->previous_dir = source;
+  pending->previous_registry_value = std::move(previous_value);
+  pending->previous_registry_present = previous_present;
+  pending->maintenance = std::move(maintenance);
+  *active = true;
+  if (status)
+    *status = UserDataMoveStatus(pending->plan, source);
+  return 0;
+}
+
 bool DeployRimeWorkspace() {
   auto* rime = rime_get_api();
   return rime->deploy() &&
@@ -197,7 +419,8 @@ bool DeployRimeWorkspace() {
 }
 
 int RunManagementTransaction(const std::function<int()>& operation,
-                             const std::function<void()>& rollback) {
+                             const std::function<void()>& rollback,
+                             bool report_errors) {
   MaintenanceScope maintenance;
   if (!maintenance.ready())
     return 1;
@@ -220,18 +443,24 @@ int RunManagementTransaction(const std::function<int()>& operation,
       LOG(ERROR) << "EndfieldIME could not recover all configuration files.";
     }
   }
-  if (!maintenance.Finish())
+  const bool resumed = maintenance.Finish();
+  if (!resumed && report_errors)
     MessageBoxW(nullptr, L"输入服务未确认恢复，请重新启动 EndfieldIME。",
                 WEASEL_PRODUCT_NAME, MB_OK | MB_ICONWARNING);
   return result;
 }
 }  // namespace
 
-int Configurator::Manage(weasel::deployer::SettingsPage page) {
+weasel::deployer::ManagementCenterCallbacks Configurator::MakeCallbacks(
+    bool quiet) {
   weasel::deployer::ManagementCenterCallbacks callbacks;
   callbacks.user_data_dir = WeaselUserDataPath();
   callbacks.shared_data_dir = WeaselSharedDataPath();
-  callbacks.run_maintenance = RunManagementTransaction;
+  callbacks.run_maintenance = [quiet](
+                                  const std::function<int()>& operation,
+                                  const std::function<void()>& rollback) {
+    return RunManagementTransaction(operation, rollback, !quiet);
+  };
   callbacks.run_exclusive = [](const std::function<int()>& operation) {
     MaintenanceScope maintenance;
     if (!maintenance.ready())
@@ -242,15 +471,83 @@ int Configurator::Manage(weasel::deployer::SettingsPage page) {
     return result;
   };
   callbacks.open_classic_settings = [this] { return Run(false); };
-  return weasel::deployer::ShowEndfieldSettings(nullptr, callbacks, page) == -1 ? 1
-                                                                          : 0;
+  return callbacks;
+}
+
+int Configurator::Manage(weasel::deployer::SettingsPage page) {
+  weasel::deployer::ManagementCenterCallbacks callbacks = MakeCallbacks(false);
+  PendingUserDataMove pending;
+  bool moving_user_data = false;
+  callbacks.change_data_directory = [&](const fs::path& destination,
+                                        std::wstring* status,
+                                        std::wstring* error) {
+    return BeginUserDataMove(callbacks.user_data_dir, destination, &pending,
+                             &moving_user_data, status, error);
+  };
+
+  const INT_PTR shown =
+      weasel::deployer::ShowEndfieldSettings(nullptr, callbacks, page);
+  if (!moving_user_data)
+    return shown == -1 ? 1 : 0;
+
+  // The settings window is closed, so the old Rime objects and the callback
+  // table are no longer reachable. Reinitialize this process with the new
+  // registry value, deploy, and only then let the input service resume.
+  auto* rime = rime_get_api();
+  rime->finalize();
+  Initialize();
+  const bool deployed = DeployRimeWorkspace();
+
+  std::wstring rollback_error;
+  bool restored = false;
+  bool old_redeployed = false;
+  if (!deployed) {
+    restored =
+        pending.previous_registry_present
+            ? SetRegisteredUserDirValue(pending.previous_registry_value,
+                                        &rollback_error)
+            : DeleteRegisteredUserDir(&rollback_error);
+    if (restored) {
+      rime->finalize();
+      Initialize();
+      old_redeployed = DeployRimeWorkspace();
+      std::wstring cleanup_error;
+      if (!weasel::userdata::RemoveMovePlanCopies(pending.plan, &cleanup_error))
+        rollback_error = cleanup_error;
+    }
+  }
+
+  const bool resumed = pending.maintenance->Finish();
+  if (!deployed || !resumed) {
+    std::wstring message =
+        L"用户目录已迁移到：\n" + pending.plan.destination.wstring() +
+        L"\n\n但重新部署或恢复输入服务失败。";
+    if (restored) {
+      message += L"\n已恢复到原目录：\n" + pending.previous_dir.wstring();
+    } else if (!deployed) {
+      message +=
+          L"\n未能恢复原目录注册表值；原目录内容仍保留：\n" +
+          pending.previous_dir.wstring() + L"\n" +
+          (rollback_error.empty() ? std::wstring() : rollback_error);
+    }
+    if (restored && !rollback_error.empty())
+      message += L"\n" + rollback_error;
+    if (deployed && !resumed)
+      message += L"\n新建目录的配置已复制，请重新启动 EndfieldIME 后重试。";
+    if (!old_redeployed && restored && !deployed)
+      message += L"\n原目录的重新部署也未完成。";
+    MessageBoxW(nullptr, message.c_str(), WEASEL_PRODUCT_NAME,
+                MB_OK | MB_ICONERROR);
+    return 1;
+  }
+  return 0;
 }
 
 int Configurator::Appearance() {
   return Manage(weasel::deployer::SettingsPage::Appearance);
 }
 
-int Configurator::UpdateWorkspace(bool report_errors) {
+int Configurator::UpdateWorkspace(bool report_errors, bool show_dialogs) {
   HANDLE hMutex = CreateMutex(NULL, TRUE, WEASEL_DEPLOYER_MUTEX);
   if (!hMutex) {
     LOG(ERROR) << "Error creating EndfieldIMEDeployerMutex.";
@@ -279,7 +576,7 @@ int Configurator::UpdateWorkspace(bool report_errors) {
 
   CloseHandle(hMutex);  // release the marker before EndMaintenance.
   const bool resumed = !client.Connect() || client.EndMaintenance();
-  if (!resumed)
+  if (!resumed && show_dialogs)
     MessageBoxW(nullptr, L"输入服务未确认恢复，请重新启动 EndfieldIME。",
                 WEASEL_PRODUCT_NAME, MB_OK | MB_ICONWARNING);
   return deployed && resumed ? 0 : 1;

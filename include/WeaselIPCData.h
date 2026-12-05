@@ -304,6 +304,11 @@ struct UIStyle {
   int endfield_theme;
   bool endfield_contours;
   int endfield_motion;
+  // Text-only candidate highlight: the selected candidate keeps the scheme
+  // palette but the panel paints no plate, border or mark, only the accent
+  // color on its text. ABGR (0xAABBGGRR), like every other style color.
+  bool endfield_text_only_highlight;
+  int endfield_highlight_color;
 
   UIStyle()
       : font_face(),
@@ -378,7 +383,9 @@ struct UIStyle {
         client_caps(0),
         endfield_theme(0),
         endfield_contours(false),
-        endfield_motion(2) {}
+        endfield_motion(2),
+        endfield_text_only_highlight(false),
+        endfield_highlight_color(0) {}
   bool operator!=(const UIStyle& st) {
     return (
         align_type != st.align_type || antialias_mode != st.antialias_mode ||

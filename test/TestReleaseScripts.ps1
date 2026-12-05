@@ -63,10 +63,21 @@ $validListing = @(
   'Path = $INSTDIR\WeaselSetup.exe', 'Path = $INSTDIR\EndfieldIMEServer.exe', 'Path = $INSTDIR\WeaselDeployer.exe',
   'Path = $INSTDIR\WeaselLanguageProfile.ps1', 'Path = $INSTDIR\rime.dll', 'Path = $INSTDIR\WinSparkle.dll',
   'Path = $INSTDIR\WinSparkle-COPYING.txt', 'Path = $INSTDIR\Saira-OFL.txt',
-  'Path = $INSTDIR\rime-install.bat', 'Path = $INSTDIR/data/weasel.yaml', 'Path = $INSTDIR/data/essay.txt',
+  'Path = $INSTDIR\rime-install.bat', 'Path = $INSTDIR/data/weasel.yaml', 'Path = $INSTDIR/data/default.yaml', 'Path = $INSTDIR/data/bundle.sha256', 'Path = $INSTDIR/schema-licenses/PROVENANCE.md',
+  'Path = $INSTDIR/data/rime_ice.schema.yaml',
+  'Path = $INSTDIR/data/double_pinyin.schema.yaml',
+  'Path = $INSTDIR/data/double_pinyin_abc.schema.yaml',
+  'Path = $INSTDIR/data/double_pinyin_flypy.schema.yaml',
+  'Path = $INSTDIR/data/double_pinyin_jiajia.schema.yaml',
+  'Path = $INSTDIR/data/double_pinyin_mspy.schema.yaml',
+  'Path = $INSTDIR/data/double_pinyin_sogou.schema.yaml',
+  'Path = $INSTDIR/data/double_pinyin_ziguang.schema.yaml',
+  'Path = $INSTDIR/data/wubi86_jidian.schema.yaml',
   'Path = $INSTDIR/data/opencc/TSCharacters.ocd2'
 )
 Assert-InstallerListing $validListing
+Assert-InstallerListing ($validListing.Replace('$INSTDIR\', '').Replace('$INSTDIR/', ''))
+Assert-Rejected { Assert-InstallerListing $validListing -BundledPaths @('default.yaml') } 'does not match'
 Assert-Rejected { Assert-InstallerListing ($validListing -replace 'Type = Nsis', 'Type = 7z') } 'not an NSIS installer'
 foreach ($missing in @('endfieldimeARM64X.dll', 'EndfieldIMEServer.exe', 'WinSparkle-COPYING.txt', 'Saira-OFL.txt', 'WeaselLanguageProfile.ps1', 'TSCharacters.ocd2')) {
   $incomplete = @($validListing | Where-Object { -not $_.EndsWith($missing) })

@@ -50,7 +50,6 @@ RequestExecutionLevel admin
 ; Pages
 
 !insertmacro MUI_PAGE_LICENSE "LICENSE.txt"
-!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 
@@ -147,26 +146,25 @@ toquit:
     ${Endif}
   ${Endif}
 skip:
+FunctionEnd
+
+Function UpgradePrevious
   ReadRegStr $R0 HKLM \
   "${REG_UNINST_KEY}" \
   "UninstallString"
   StrCmp $R0 "" done
 
   StrCpy $0 "Upgrade"
-  IfSilent uninst 0
-  MessageBox MB_OKCANCEL|MB_ICONINFORMATION "$(CONFIRMATION)" IDOK uninst
-  Abort
-
-uninst:
-  InitPluginsDir
-  ; Backup data directory from previous installation, user files may exist
+  ; The registered user directory is separate. Preserve any files that were
+  ; manually added to the old shared tree, without mixing them into the bundle.
   ReadRegStr $R1 HKLM "${REG_PRODUCT_KEY}" "WeaselRoot"
   StrCmp $R1 "" done
   IfFileExists "$R1\${SERVER_EXE}" 0 done
+  ExecWait '"$R1\${SERVER_EXE}" /quit'
   IfFileExists "$R1\data\*.*" 0 call_uninstaller
-  CreateDirectory "$PLUGINSDIR\endfieldime-backup"
+  System::Call 'kernel32::GetTickCount() i .R0'
   ClearErrors
-  CopyFiles /SILENT "$R1\data\*.*" "$PLUGINSDIR\endfieldime-backup"
+  Rename "$R1\data" "$R1\data-before-desktop-bundle-$R0"
   IfErrors 0 call_uninstaller
   SetErrorLevel 1
   Abort
@@ -211,6 +209,7 @@ InstallDirRegKey HKLM "${REG_PRODUCT_KEY}" "InstallDir"
 Section "EndfieldIME"
 
   SectionIn RO
+  Call UpgradePrevious
 
   ; Write the new installation path into the registry
   ; redirect on 64 bit system
@@ -230,13 +229,6 @@ Section "EndfieldIME"
   ; Set output path to the installation directory.
   SetOutPath $INSTDIR
 
-  InitPluginsDir
-  IfFileExists "$PLUGINSDIR\endfieldime-backup\*.*" 0 program_files
-  CreateDirectory "$INSTDIR\data"
-  CopyFiles /SILENT "$PLUGINSDIR\endfieldime-backup\*.*" "$INSTDIR\data"
-  RMDir /r "$PLUGINSDIR\endfieldime-backup"
-
-program_files:
   File "LICENSE.txt"
   File "README.txt"
   File "7-zip-license.txt"
@@ -295,27 +287,25 @@ program_files:
 
   File "WeaselSetup.exe"
   File "WeaselLanguageProfile.ps1"
-  ; shared data files
+  ; The clean staging tree contains only the desktop bundle and runtime data.
   SetOutPath $INSTDIR\data
-  File "data\*.yaml"
-  File /nonfatal "data\*.txt"
-  File /nonfatal "data\*.gram"
-  ; opencc data files
-  SetOutPath $INSTDIR\data\opencc
-  File "data\opencc\*.json"
-  File "data\opencc\*.ocd*"
+  File /r "bundled-data\*.*"
+  SetOutPath $INSTDIR\schema-licenses
+  File /r "..\schemas\licenses\*.*"
+  File "..\schemas\PROVENANCE.md"
 
   SetOutPath $INSTDIR
 
-  ; Silent install reuses EndfieldIME’s existing profile, if any.
-  StrCpy $R2 "/i"
-  IfSilent 0 +2
+  ; Reuse an existing profile, otherwise prefer Documents\EndfieldIME.
+  ; Only the interactive installer may ask after that directory fails.
   StrCpy $R2 "/si"
+  IfSilent +2
+  StrCpy $R2 "/si-ui"
   ${GetParameters} $R0
   ClearErrors
   ${GetOptions} $R0 "/T" $R1
   IfErrors +2 0
-  StrCpy $R2 "/t"
+  StrCpy $R2 "$R2 /t"
 
   ExecWait '"$INSTDIR\WeaselSetup.exe" $R2' $R3
   ${If} $R3 != 0
@@ -337,12 +327,16 @@ program_files:
 
   ; run as user...
   IfSilent deploy_silently
-  ExecWait '"$INSTDIR\WeaselDeployer.exe" /install'
+  ExecWait '"$INSTDIR\WeaselDeployer.exe" /install' $R3
   GoTo deploy_done
 
   deploy_silently:
-  ExecWait '"$INSTDIR\WeaselDeployer.exe" /deploy'
+  ExecWait '"$INSTDIR\WeaselDeployer.exe" /install-silent' $R3
   deploy_done:
+  ${If} $R3 != 0
+    SetErrorLevel $R3
+    Abort
+  ${EndIf}
 
   ; don't redirect on 64 bit system for auto run setting
   ${If} ${IsNativeARM64}
@@ -407,8 +401,8 @@ Section "Uninstall"
 
   ; Remove files and uninstaller
   SetOutPath $TEMP
-  Delete  "$INSTDIR\data\opencc\*.*"
-  Delete  "$INSTDIR\data\*.*"
+  RMDir /r "$INSTDIR\data"
+  RMDir /r "$INSTDIR\schema-licenses"
   Delete  "$INSTDIR\*.*"
   RMDir  "$INSTDIR\data\opencc"
   RMDir  "$INSTDIR\data"

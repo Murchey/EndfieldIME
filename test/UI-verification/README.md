@@ -1,6 +1,6 @@
 # 原生界面验收
 
-先构建 Release x64 解决方案，准备 output/data 和 x64 Rime DLL，并设置 BOOST_ROOT。以下命令从仓库根目录运行。
+先构建 Release x64 解决方案，运行 scripts/release/Stage-BundledSchemas.ps1 准备 output/bundled-data，并准备 x64 Rime DLL，并设置 BOOST_ROOT。以下命令从仓库根目录运行。
 
 ```powershell
 & test/UI-verification/build.cmd

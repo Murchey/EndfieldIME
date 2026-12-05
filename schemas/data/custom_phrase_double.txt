@@ -1,0 +1,8 @@
+# Rime table
+# coding: utf-8
+#@/db_name	custom_phrase_double.txt
+#@/db_type	tabledb
+#
+# Empty custom-phrase seed for the double-pinyin schemas.
+# Format: 词汇<Tab>编码<Tab>权重 (the weight is optional).
+# EndfieldIME ships no extra phrases here.

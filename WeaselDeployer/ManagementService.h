@@ -16,6 +16,7 @@ struct SchemaItem {
   std::wstring name;
   std::wstring author;
   std::wstring description;
+  std::wstring path;
   bool selected = false;
 };
 
@@ -38,6 +39,22 @@ bool LoadSchemas(std::vector<SchemaItem>* result, std::wstring* error);
 bool ApplySchemas(const ManagementCenterCallbacks& callbacks,
                   const std::vector<std::string>& selected,
                   std::wstring* error);
+
+// Brings the user's saved schema selection back in line with the schemas that
+// this release actually ships. Selections that still resolve (including
+// user-installed schemes) are preserved, stale ids are dropped, and when
+// nothing survives the bundled default list takes over. The file is only
+// rewritten when a migration is needed. |applied| reports whether the
+// selection was rewritten and deployed.
+bool ReconcileSchemaSelection(const ManagementCenterCallbacks& callbacks,
+                              bool* applied,
+                              std::wstring* status,
+                              std::wstring* error);
+
+// When nothing in |schemas| is selected (for example after an upgrade retired
+// every previously selected scheme), preselects the bundled default list so the
+// install picker starts from a valid set. Never throws.
+void PreselectDefaultSchemas(std::vector<SchemaItem>* schemas);
 
 bool LoadDictionaries(std::vector<DictionaryItem>* result,
                       std::wstring* snapshot_dir,

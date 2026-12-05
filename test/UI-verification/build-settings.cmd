@@ -10,5 +10,5 @@ if errorlevel 1 exit /b 1
 cl /nologo /std:c++17 /EHsc /utf-8 /MT /O2 /DNDEBUG /DUNICODE /D_UNICODE /I"%ROOT%\include" /I"%BOOST_ROOT%" /I"%ROOT%\WeaselDeployer" /Fo"%OUT%\settings_preview.obj" /Fe"%OUT%\settings_preview.exe" "%~dp0settings_preview.cpp" "%ROOT%\msbuild\Release\x64\WeaselDeployer\ManagementService.obj" "%ROOT%\msbuild\Release\x64\WeaselDeployer\EndfieldSettingsWindow.obj" "%ROOT%\msbuild\Release\x64\WeaselDeployer\UIStyleSettings.obj" "%ROOT%\msbuild\Release\x64\WeaselDeployer\stdafx.obj" /link /LIBPATH:"%ROOT%\lib64" /LIBPATH:"%BOOST_ROOT%\stage\lib" "%ROOT%\msbuild\Release\x64\WeaselUI.lib" "%ROOT%\msbuild\Release\x64\WeaselIPC.lib" "%ROOT%\msbuild\Release\x64\RimeWithWeasel.lib" "%ROOT%\msbuild\Release\x64\WeaselDeployer\WeaselDeployer.res" "%ROOT%\msbuild\Release\x64\WeaselDeployer\EndfieldResources.res" rime.lib d2d1.lib dwrite.lib d3d11.lib dxgi.lib windowscodecs.lib shlwapi.lib shell32.lib dcomp.lib shcore.lib comctl32.lib gdiplus.lib user32.lib gdi32.lib ole32.lib oleaut32.lib uuid.lib bcrypt.lib advapi32.lib uxtheme.lib
 if errorlevel 1 exit /b 1
 copy /y "%ROOT%\output\rime.dll" "%OUT%\" >nul
-"%OUT%\settings_preview.exe" "%ROOT%\output\data" "%OUT%\profile" --test
+"%OUT%\settings_preview.exe" "%ROOT%\output\bundled-data" "%OUT%\profile" --test
 exit /b %ERRORLEVEL%

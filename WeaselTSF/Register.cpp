@@ -45,8 +45,8 @@ BOOL RegisterProfiles() {
   const auto register_profile = [&](LANGID langId, BOOL enable) {
     return pInputProcessorProfileMgr->RegisterProfile(
         c_clsidTextService, langId, c_guidProfile, text_service_desc_str,
-        text_service_desc_len, achIconFile, cchIconFile, TEXTSERVICE_ICON_INDEX,
-        NULL, 0, enable, 0);
+        text_service_desc_len, achIconFile, cchIconFile,
+        static_cast<ULONG>(TEXTSERVICE_ICON_INDEX), NULL, 0, enable, 0);
   };
 
   CHECK_HR(register_profile(TEXTSERVICE_LANGID_HANS, hansEnable));

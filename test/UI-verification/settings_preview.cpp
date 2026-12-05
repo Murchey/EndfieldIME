@@ -2,6 +2,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <algorithm>
+#include <charconv>
+#include <string_view>
 #include <rime_api.h>
 #include <WeaselUtility.h>
 #include "ManagementService.h"
@@ -17,6 +20,78 @@ std::string GetCustomResource(const char* name, const char* type) {
   return bytes ? std::string(bytes, SizeofResource(nullptr, resource)) : std::string();
 }
 
+namespace {
+
+// Test-local reader for the literal flat patch key. It is deliberately not the
+// production parser: this checks the exact bytes the appearance save wrote,
+// including the quoted form the Rime custom-settings writer emits.
+struct FlatPatchPageSize {
+  bool present = false;
+  int value = -1;
+};
+
+FlatPatchPageSize ReadFlatPatchPageSize(const std::string& text) {
+  std::string_view yaml(text);
+  bool in_patch = false;
+  int indent = -1;
+  const auto trim = [](std::string_view value) {
+    const auto first = value.find_first_not_of(" \t\r");
+    if (first == std::string_view::npos) return std::string_view{};
+    return value.substr(first, value.find_last_not_of(" \t\r") - first + 1);
+  };
+  for (size_t pos = 0; pos < yaml.size();) {
+    auto end = yaml.find('\n', pos);
+    if (end == std::string_view::npos) end = yaml.size();
+    std::string_view line = yaml.substr(pos, end - pos);
+    pos = end + 1;
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    size_t spaces = 0;
+    while (spaces < line.size() &&
+           (line[spaces] == ' ' || line[spaces] == '\t'))
+      ++spaces;
+    const std::string_view entry = trim(line.substr(spaces));
+    if (entry.empty() || entry.front() == '#') continue;
+    if (!in_patch) {
+      if (spaces == 0 && entry == "patch:") in_patch = true;
+      continue;
+    }
+    if (spaces == 0) break;
+    if (indent < 0) indent = static_cast<int>(spaces);
+    if (static_cast<int>(spaces) != indent) continue;
+    std::string_view key, value;
+    if (entry.front() == '"' || entry.front() == '\'') {
+      const char quote = entry.front();
+      const auto close = entry.find(quote, 1);
+      if (close == std::string_view::npos) continue;
+      key = entry.substr(1, close - 1);
+      value = trim(entry.substr(close + 1));
+      if (value.empty() || value.front() != ':') continue;
+      value = trim(value.substr(1));
+    } else {
+      const auto colon = entry.find(':');
+      if (colon == std::string_view::npos) continue;
+      key = trim(entry.substr(0, colon));
+      value = trim(entry.substr(colon + 1));
+    }
+    if (key != "menu/page_size") continue;
+    const auto hash = value.find('#');
+    if (hash != std::string_view::npos) value = trim(value.substr(0, hash));
+    if (value.size() >= 2 && ((value.front() == '"' && value.back() == '"') ||
+                              (value.front() == '\'' && value.back() == '\'')))
+      value = value.substr(1, value.size() - 2);
+    int parsed = -1;
+    const auto result =
+        std::from_chars(value.data(), value.data() + value.size(), parsed);
+    if (result.ec != std::errc{} ||
+        result.ptr != value.data() + value.size())
+      return {true, -1};
+    return {true, parsed};
+  }
+  return {};
+}
+
+}  // namespace
+
 int wmain(int argc, wchar_t** argv) {
   if (argc < 4) return 2;
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -31,6 +106,14 @@ int wmain(int argc, wchar_t** argv) {
   for (const auto* name : {L"default.custom.yaml", L"weasel.custom.yaml"})
     if (!std::filesystem::exists(user_dir / name))
       std::ofstream(user_dir / name) << "patch: {}\n";
+  const std::wstring mode = argv[3];
+  if (mode.rfind(L"--migration-", 0) == 0) {
+    std::ofstream custom(user_dir / L"default.custom.yaml");
+    custom << "patch:\n  schema_list:\n";
+    if (mode != L"--migration-valid") custom << "    - schema: luna_pinyin\n";
+    if (mode != L"--migration-stale") custom << "    - schema: rime_ice\n";
+    custom << "  menu/page_size: 7\n";
+  }
   const auto shared = shared_dir.u8string(), user = user_dir.u8string();
   const auto logs = (user_dir / L"logs").u8string();
   std::filesystem::create_directories(user_dir / L"logs");
@@ -53,6 +136,130 @@ int wmain(int argc, wchar_t** argv) {
     if (result) rollback();
     return result;
   };
+  if (mode.rfind(L"--migration-", 0) == 0) {
+    const auto read = [](const std::filesystem::path& path) {
+      std::ifstream stream(path, std::ios::binary);
+      return std::string(std::istreambuf_iterator<char>(stream), {});
+    };
+    const auto original = read(user_dir / L"default.custom.yaml");
+    bool applied = false;
+    std::wstring status, error;
+    if (!ReconcileSchemaSelection(callbacks, &applied, &status, &error)) {
+      std::wcerr << error << L"\n"; return 21;
+    }
+    const auto saved = read(user_dir / L"default.custom.yaml");
+    RimeConfig config{};
+    rime->config_init(&config);
+    if (!rime->config_load_string(&config, saved.c_str())) return 22;
+    const auto count = rime->config_list_size(&config, "patch/schema_list");
+    std::vector<std::string> selected;
+    for (size_t index = 0; index < count; ++index) {
+      const auto key = "patch/schema_list/@" + std::to_string(index) + "/schema";
+      const char* id = rime->config_get_cstring(&config, key.c_str());
+      if (id) selected.emplace_back(id);
+    }
+    rime->config_close(&config);
+    const bool expected_applied = mode != L"--migration-valid";
+    const size_t expected_count = mode == L"--migration-stale" ? 9 : 1;
+    if (applied != expected_applied || selected.size() != expected_count ||
+        std::find(selected.begin(), selected.end(), "luna_pinyin") != selected.end()) return 23;
+    if (!expected_applied && read(user_dir / L"default.custom.yaml") != original) return 24;
+    // Reconciliation saves the source before the caller compiles the workspace.
+    if (read(user_dir / L"default.custom.yaml").find("menu/page_size") == std::string::npos) return 26;
+    std::cout << "PASS migration applied=" << applied << " selected=" << selected.size() << "\n";
+    return 0;
+  }
+  if (mode == L"--pagination") {
+    const auto patch = user_dir / L"default.custom.yaml";
+    const auto appearance = user_dir / L"endfield.appearance.yaml";
+    const auto read = [&] {
+      std::ifstream stream(patch, std::ios::binary);
+      return std::string(std::istreambuf_iterator<char>(stream), {});
+    };
+    const auto deploy_page_size = [&](int* count, std::string* alternative) {
+      if (!rime->deploy()) return 1;
+      RimeConfig deployed{};
+      if (!rime->schema_open("rime_ice", &deployed)) return 2;
+      int value = 0;
+      const bool found = rime->config_get_int(&deployed, "menu/page_size", &value);
+      const char* keys =
+          rime->config_get_cstring(&deployed, "menu/alternative_select_keys");
+      if (alternative) *alternative = keys ? keys : "";
+      rime->config_close(&deployed);
+      if (!found) return 3;
+      *count = value;
+      return 0;
+    };
+    // Each case starts from a clean appearance file. The value 5 is the base
+    // page size shipped in default.yaml, which must be inherited again when
+    // this product never replaced an existing patch.
+    struct Case { int previous; bool quoted; };
+    const Case cases[] = {{-1, false}, {7, false}, {7, true}};
+    for (const auto& current : cases) {
+      std::filesystem::remove(appearance);
+      {
+        std::ofstream stream(patch, std::ios::binary | std::ios::trunc);
+        stream << "patch:\n  menu/alternative_select_keys: '123456789'\n";
+        if (current.previous >= 0)
+          stream << (current.quoted ? "  \"menu/page_size\": "
+                                    : "  menu/page_size: ")
+                 << current.previous << "\n";
+      }
+      auto p = weasel::LoadEndfieldAppearance();
+      std::wstring error;
+      p.candidate_count = 3;
+      if (!ApplyAppearance(callbacks, p, {}, {}, &error)) { std::wcerr << L"Apply count=3 failed: " << error << L"\n"; return 31; }
+      const FlatPatchPageSize written = ReadFlatPatchPageSize(read());
+      if (!written.present || written.value != 3) { std::cerr << "count patch missing or wrong: " << read() << "\n"; return 36; }
+      const auto owned = weasel::LoadEndfieldAppearance();
+      const int captured = current.previous >= 0 ? current.previous : -1;
+      if (owned.candidate_count != 3 || owned.page_size_owned != 1 ||
+          owned.page_size_applied != 3 || owned.page_size_previous != captured) {
+        std::cerr << "ownership bookkeeping wrong: applied=" << owned.page_size_applied
+                  << " previous=" << owned.page_size_previous << "\n";
+        return 37;
+      }
+      int count = 0;
+      std::string alternative;
+      int deployed = deploy_page_size(&count, &alternative);
+      if (deployed == 1) return 32;
+      if (deployed == 2) return 33;
+      if (deployed != 0 || count != 3) { std::cerr << "deployed page size=" << count << "\n"; return 34; }
+      if (alternative != "123456789") { std::cerr << "unrelated patch not deployed: " << alternative << "\n"; return 41; }
+      p.candidate_count = 0;
+      if (!ApplyAppearance(callbacks, p, {}, {}, &error)) { std::wcerr << L"Apply count=0 failed: " << error << L"\n"; return 35; }
+      const FlatPatchPageSize restored = ReadFlatPatchPageSize(read());
+      const bool patch_restored =
+          current.previous < 0 ? !restored.present
+                               : restored.present && restored.value == current.previous;
+      if (!patch_restored || read().find("menu/alternative_select_keys") == std::string::npos) {
+        std::cerr << "restore wrong: " << read() << "\n";
+        return 38;
+      }
+      const auto after = weasel::LoadEndfieldAppearance();
+      if (after.candidate_count != 0 || after.page_size_owned != 0 ||
+          after.page_size_previous != -1 || after.page_size_applied != -1) {
+        std::cerr << "ownership not reset: owned=" << after.page_size_owned
+                  << " previous=" << after.page_size_previous
+                  << " applied=" << after.page_size_applied << "\n";
+        return 39;
+      }
+      const int expected = current.previous >= 0 ? current.previous : 5;
+      deployed = deploy_page_size(&count, &alternative);
+      if (deployed == 1) return 32;
+      if (deployed == 2) return 33;
+      if (deployed != 0 || count != expected) { std::cerr << "deployed restored page size=" << count << " expected " << expected << "\n"; return 40; }
+      if (alternative != "123456789") { std::cerr << "unrelated patch lost: " << alternative << "\n"; return 41; }
+      std::cout << "PASS deployed candidate page size=3, restored patch=" << current.previous
+                << " -> deployed " << expected << " (quoted form=" << current.quoted << ")\n";
+    }
+    return 0;
+  }
+  if (std::wstring(argv[3]) == L"--install") {
+    std::vector<std::string> selected;
+    ShowEndfieldInstallPicker(nullptr, callbacks, &selected);
+    return 0;
+  }
   if (std::wstring(argv[3]) == L"--show") {
     ShowEndfieldSettings(nullptr, callbacks, SettingsPage::Appearance);
     return 0;
@@ -125,7 +332,7 @@ int wmain(int argc, wchar_t** argv) {
   callbacks.run_maintenance = [](const auto& op, const auto& rollback) {
     op(); rollback(); return 1;
   };
-  if (ApplySchemas(callbacks, {"luna_pinyin"}, &error)) return 14;
+  if (ApplySchemas(callbacks, {"rime_ice"}, &error)) return 14;
   std::vector<SchemaItem> restored_schemas;
   if (!LoadSchemas(&restored_schemas, &error)) return 15;
   const auto selected = [](const auto& list) {

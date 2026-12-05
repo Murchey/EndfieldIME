@@ -1,0 +1,212 @@
+{
+  "manifest_version": 1,
+  "package": "EndfieldIME bundled Rime desktop schemas",
+  "data_version": "2026.12.05",
+  "config_version": "2026-12-05",
+  "data_root": "data",
+  "default_config": "data/default.yaml",
+  "switcher_hotkey": "F4",
+  "schema_ids": [
+    "rime_ice",
+    "double_pinyin",
+    "double_pinyin_abc",
+    "double_pinyin_mspy",
+    "double_pinyin_sogou",
+    "double_pinyin_flypy",
+    "double_pinyin_ziguang",
+    "double_pinyin_jiajia",
+    "wubi86_jidian"
+  ],
+  "selectable_schemas": [
+    {
+      "id": "rime_ice",
+      "name": "[全拼][RIME_ICE] 雾凇拼音",
+      "file": "data/rime_ice.schema.yaml",
+      "type": "pinyin",
+      "variant": "full",
+      "smoke_code": "ni",
+      "expect_candidate": "你",
+      "default": true
+    },
+    {
+      "id": "double_pinyin",
+      "name": "[双拼][RIME_ICE] 自然码双拼",
+      "file": "data/double_pinyin.schema.yaml",
+      "type": "pinyin",
+      "variant": "natural",
+      "smoke_code": "ni",
+      "expect_candidate": "你"
+    },
+    {
+      "id": "double_pinyin_abc",
+      "name": "[双拼][RIME_ICE] 智能ABC双拼",
+      "file": "data/double_pinyin_abc.schema.yaml",
+      "type": "pinyin",
+      "variant": "abc",
+      "smoke_code": "ni",
+      "expect_candidate": "你"
+    },
+    {
+      "id": "double_pinyin_mspy",
+      "name": "[双拼][RIME_ICE] 微软双拼",
+      "file": "data/double_pinyin_mspy.schema.yaml",
+      "type": "pinyin",
+      "variant": "mspy",
+      "smoke_code": "ni",
+      "expect_candidate": "你"
+    },
+    {
+      "id": "double_pinyin_sogou",
+      "name": "[双拼][RIME_ICE] 搜狗双拼",
+      "file": "data/double_pinyin_sogou.schema.yaml",
+      "type": "pinyin",
+      "variant": "sogou",
+      "smoke_code": "ni",
+      "expect_candidate": "你"
+    },
+    {
+      "id": "double_pinyin_flypy",
+      "name": "[双拼][RIME_ICE] 小鹤双拼",
+      "file": "data/double_pinyin_flypy.schema.yaml",
+      "type": "pinyin",
+      "variant": "flypy",
+      "smoke_code": "ni",
+      "expect_candidate": "你"
+    },
+    {
+      "id": "double_pinyin_ziguang",
+      "name": "[双拼][RIME_ICE] 紫光双拼",
+      "file": "data/double_pinyin_ziguang.schema.yaml",
+      "type": "pinyin",
+      "variant": "ziguang",
+      "smoke_code": "ni",
+      "expect_candidate": "你"
+    },
+    {
+      "id": "double_pinyin_jiajia",
+      "name": "[双拼][RIME_ICE] 拼音加加双拼",
+      "file": "data/double_pinyin_jiajia.schema.yaml",
+      "type": "pinyin",
+      "variant": "jiajia",
+      "smoke_code": "ni",
+      "expect_candidate": "你"
+    },
+    {
+      "id": "wubi86_jidian",
+      "name": "[五笔][WEASEL] 极点五笔86",
+      "file": "data/wubi86_jidian.schema.yaml",
+      "type": "wubi",
+      "variant": "wubi86-jidian",
+      "icon": "data/wubi86_jidian.ico",
+      "smoke_code": "wq",
+      "expect_candidate": "你"
+    }
+  ],
+  "dependencies": [
+    {
+      "id": "melt_eng",
+      "file": "data/melt_eng.schema.yaml",
+      "dictionary": "data/melt_eng.dict.yaml",
+      "selectable": false,
+      "reason": "English secondary translator used by every RIME_ICE pinyin schema"
+    },
+    {
+      "id": "radical_pinyin",
+      "file": "data/radical_pinyin.schema.yaml",
+      "dictionary": "data/radical_pinyin.dict.yaml",
+      "selectable": false,
+      "reason": "Radical lookup and reverse lookup used by every RIME_ICE pinyin schema"
+    },
+    {
+      "id": "pinyin_simp",
+      "dictionary": "data/pinyin_simp.dict.yaml",
+      "selectable": false,
+      "reason": "pinyin dictionary for the Wubi z-prefix reverse lookup"
+    }
+  ],
+  "plugin_requirements": {
+    "lua": {
+      "required": true,
+      "librime_plugin": "librime-lua",
+      "min_librime": "1.8.5",
+      "components": [
+        "lua_processor",
+        "lua_translator",
+        "lua_filter"
+      ]
+    },
+    "opencc": {
+      "required": true,
+      "shared_runtime_configs": [
+        "s2t.json",
+        "s2hk.json"
+      ],
+      "shared_runtime_data": [
+        "STCharacters.ocd2",
+        "STPhrases.ocd2",
+        "HKVariants.ocd2",
+        "HKVariantsPhrases.ocd2",
+        "HKVariantsRev.ocd2",
+        "HKVariantsRevPhrases.ocd2"
+      ],
+      "bundled_text_configs": [
+        "data/opencc/emoji.json",
+        "data/opencc/emoji.txt",
+        "data/opencc/others.txt"
+      ]
+    }
+  },
+  "rare_characters": {
+    "filter_enabled": false,
+    "annotation_enabled": false,
+    "big_character_table": "not_bundled",
+    "note": "Rare characters present in the bundled standard tables remain selectable. The optional 41448 table and any charset filter/annotation layer are intentionally omitted.",
+    "probes": [
+      {
+        "schema": "rime_ice",
+        "code": "cei",
+        "candidate": "𤭢",
+        "codepoint": "U+24B62",
+        "require_candidate": true,
+        "require_empty_comment": true
+      },
+      {
+        "schema": "wubi86_jidian",
+        "code": "aej",
+        "candidate": "﨟",
+        "codepoint": "U+F91F",
+        "require_candidate": true,
+        "require_empty_comment": true
+      }
+    ]
+  },
+  "excluded": {
+    "nine_key_schema": "t9",
+    "upstream_big_dictionary": "cn_dicts/41448.dict.yaml",
+    "legacy_pinyin_schemes": [
+      "luna_pinyin",
+      "terra_pinyin",
+      "bopomofo",
+      "cangjie5",
+      "stroke"
+    ]
+  },
+  "required_data_paths": [
+    "data/default.yaml",
+    "data/symbols_v.yaml",
+    "data/symbols_caps_v.yaml",
+    "data/custom_phrase.txt",
+    "data/custom_phrase_double.txt",
+    "data/rime_ice.dict.yaml",
+    "data/cn_dicts/8105.dict.yaml",
+    "data/cn_dicts/base.dict.yaml",
+    "data/cn_dicts/ext.dict.yaml",
+    "data/cn_dicts/tencent.dict.yaml",
+    "data/cn_dicts/others.dict.yaml",
+    "data/en_dicts/en.dict.yaml",
+    "data/en_dicts/en_ext.dict.yaml",
+    "data/en_dicts/cn_en.txt",
+    "data/lua",
+    "data/opencc"
+  ]
+}

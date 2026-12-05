@@ -81,6 +81,17 @@ class DeviceResources {
   bool initialized;
 };
 
+// Imported candidate font resolved from a private user-data file. The
+// collection owns the font file reference; it never touches the system font
+// collection or installs a font.
+struct CandidateFontFace {
+  ComPtr<IDWriteFontCollection> collection;
+  std::wstring family_name;
+  DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT_NORMAL;
+  DWRITE_FONT_STYLE style = DWRITE_FONT_STYLE_NORMAL;
+  DWRITE_FONT_STRETCH stretch = DWRITE_FONT_STRETCH_NORMAL;
+};
+
 struct IsToRoundStruct {
   bool IsTopLeftNeedToRound;
   bool IsBottomLeftNeedToRound;
@@ -130,6 +141,14 @@ struct D2D {
                    LPSIZE lpSize);
   void SetFontFallback(PtTextFormat textFormat,
                        const std::vector<std::wstring>& fontVector);
+  // Resolve a reserved font_face alias to a private font collection built from
+  // the imported file. Returns false (never throws) when the token, file or
+  // DWrite capability is unavailable; callers then use the system fallback.
+  bool ResolveCandidateFontFace(const std::wstring& token,
+                                CandidateFontFace& face);
+  // Attach the system fallback so glyphs outside the imported face (for
+  // example CJK text in a Latin-only font) still render.
+  void SetSystemFontFallback(PtTextFormat textFormat);
   void ParseFontFace(const std::wstring& fontFaceStr,
                      DWRITE_FONT_WEIGHT& fontWeight,
                      DWRITE_FONT_STYLE& fontStyle,
@@ -183,6 +202,8 @@ struct D2D {
 
   static constexpr size_t kMaxTextFormatCacheEntries = 32;
   std::map<std::wstring, CachedTextFormat> textFormatCache;
+  // Keyed by the content token carried in the reserved font_face alias.
+  std::map<std::wstring, CandidateFontFace> candidateFontFaces;
   uint64_t textFormatCacheClock = 0;
   std::mutex cacheMutex;
   // clear caches that depend on device/context
