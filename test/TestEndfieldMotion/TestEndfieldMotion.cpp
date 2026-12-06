@@ -358,6 +358,64 @@ void TestApplyAppearance() {
   CHECK_EQ(plain.endfield_motion, 0);
   CHECK_EQ(plain.back_color, 0x11223344);
 
+  // The inline preedit switch is authoritative in both directions: a base
+  // style that enables it must be cleared when the preference is off, and a
+  // fullscreen layout still keeps inline preedit unsupported when it is on.
+  weasel::EndfieldAppearance inline_off;
+  inline_off.inline_preedit = false;
+  weasel::UIStyle enabled_base = base;
+  enabled_base.inline_preedit = true;
+  weasel::ApplyEndfieldAppearance(enabled_base, inline_off, false, false);
+  CHECK(!enabled_base.inline_preedit);
+
+  weasel::EndfieldAppearance inline_on;
+  inline_on.inline_preedit = true;
+  weasel::UIStyle disabled_base = base;
+  disabled_base.inline_preedit = false;
+  weasel::ApplyEndfieldAppearance(disabled_base, inline_on, false, false);
+  CHECK(disabled_base.inline_preedit);
+
+  weasel::EndfieldAppearance inline_on_fullscreen = inline_on;
+  inline_on_fullscreen.layout = -1;
+  weasel::UIStyle fullscreen_base = base;
+  fullscreen_base.inline_preedit = true;
+  fullscreen_base.layout_type = weasel::UIStyle::LAYOUT_HORIZONTAL_FULLSCREEN;
+  weasel::ApplyEndfieldAppearance(fullscreen_base, inline_on_fullscreen, false,
+                                  false);
+  CHECK(!fullscreen_base.inline_preedit);
+
+  // Light mode replaces the legacy neon marker with the readable amber, while
+  // a custom color and the dark panel keep their own accent.
+  weasel::EndfieldAppearance light_marker;
+  light_marker.color_mode = 1;
+  light_marker.text_only_highlight = true;
+  light_marker.highlight_rgb = 0xfffa00;
+  weasel::UIStyle light_marker_style = base;
+  weasel::ApplyEndfieldAppearance(light_marker_style, light_marker, false,
+                                  false);
+  CHECK_EQ(light_marker_style.hilited_candidate_back_color,
+           weasel::EndfieldAbgr(0xeead00));
+  CHECK_EQ(light_marker_style.endfield_highlight_color,
+           weasel::EndfieldAbgr(0xeead00));
+
+  light_marker.highlight_rgb = 0x123456;
+  weasel::UIStyle custom_marker_style = base;
+  weasel::ApplyEndfieldAppearance(custom_marker_style, light_marker, false,
+                                  false);
+  CHECK_EQ(custom_marker_style.endfield_highlight_color,
+           weasel::EndfieldAbgr(0x123456));
+
+  weasel::EndfieldAppearance dark_marker;
+  dark_marker.color_mode = 2;
+  dark_marker.text_only_highlight = true;
+  dark_marker.highlight_rgb = 0xfffa00;
+  weasel::UIStyle dark_marker_style = base;
+  weasel::ApplyEndfieldAppearance(dark_marker_style, dark_marker, false, false);
+  CHECK_EQ(dark_marker_style.hilited_candidate_back_color,
+           weasel::EndfieldAbgr(0xfffa00));
+  CHECK_EQ(dark_marker_style.endfield_highlight_color,
+           weasel::EndfieldAbgr(0xfffa00));
+
   // Out-of-range saved value is clamped, never trusted blindly.
   weasel::EndfieldAppearance oversized = p;
   oversized.motion = 7;

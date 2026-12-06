@@ -723,29 +723,15 @@ void RimeWithWeaselHandler::_LoadAppInlinePreeditSet(WeaselSessionId ipc_id,
     }
   }
   if (!found) {
-    session_status.style.inline_preedit = m_base_style.inline_preedit;
-    // load from schema.
-    RIME_STRUCT(RimeStatus, status);
-    if (rime_api->get_status(session_id, &status)) {
-      std::string schema_id = status.schema_id;
-      RimeConfig config;
-      if (rime_api->schema_open(schema_id.c_str(), &config)) {
-        Bool value = False;
-        if (rime_api->config_get_bool(&config, "style/inline_preedit",
-                                      &value)) {
-          session_status.style.inline_preedit = value;
-        }
-        rime_api->config_close(&config);
-      }
-      rime_api->free_status(&status);
-    }
-    // The product preference is additive: app_options and schema settings stay
-    // authoritative when present, while the appearance switch turns the real
-    // Rime option and TSF composition path on for everything else. Fullscreen
-    // layouts keep their own rule that inline preedit is unsupported.
-    if (m_appearance.inline_preedit &&
-        !weasel::EndfieldFullscreenLayout(session_status.style))
-      session_status.style.inline_preedit = true;
+    // The product switch is authoritative in both directions: a schema or
+    // weasel.yaml that enables inline preedit must be cleared when the user
+    // turns the switch off, otherwise the visible switch and the composition
+    // path disagree. app_options above still win per application, and
+    // fullscreen layouts keep their own rule that inline preedit is
+    // unsupported.
+    session_status.style.inline_preedit =
+        m_appearance.inline_preedit &&
+        !weasel::EndfieldFullscreenLayout(session_status.style);
   }
   if (session_status.style.inline_preedit != inline_preedit)
     _UpdateInlinePreeditStatus(ipc_id);

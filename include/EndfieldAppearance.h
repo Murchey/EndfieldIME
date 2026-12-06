@@ -24,8 +24,14 @@ inline constexpr int kEndfieldCandidateCountInherit = 0;
 inline constexpr int kEndfieldCandidateCountMin = 1;
 inline constexpr int kEndfieldCandidateCountMax = 9;
 
-// Default accent for text-only candidate highlighting, 0xRRGGBB.
-inline constexpr int kEndfieldHighlightRgb = 0xfffa00;
+// Default accent for text-only candidate highlighting, 0xRRGGBB. Amber rather
+// than the old neon yellow: light panels paint this color as text, where the
+// neon tone was unreadable.
+inline constexpr int kEndfieldHighlightRgb = 0xeead00;
+
+// The neon accent shipped before the light-mode contrast fix. Light mode
+// remaps it so profiles that never customized the color stay readable.
+inline constexpr unsigned kLegacyEndfieldHighlightRgb = 0xfffa00u;
 
 inline bool ValidEndfieldCandidateCount(int count) {
   return count == kEndfieldCandidateCountInherit ||
@@ -46,9 +52,11 @@ struct EndfieldAppearance {
   int layout = UIStyle::LAYOUT_HORIZONTAL;  // -1 inherits the scheme style
   bool contours = true;
   int motion = kEndfieldMotionDefault;
-  // Product-wide inline preedit, off by default. Enabling it turns on the real
-  // Rime option and the TSF composition path; app_options still win and
-  // password fields are suppressed by the client.
+  // Product-wide inline preedit switch, on by default. It is authoritative in
+  // both directions: turning it off clears a true base style or schema value
+  // too, so the visible switch and the composition path can never disagree.
+  // app_options still win per application and password fields are suppressed
+  // by the client.
   bool inline_preedit = true;
   // Highlight the current candidate with text color only: no background plate,
   // no border and no mark. The choice is encoded in the existing serialized
@@ -280,12 +288,12 @@ inline void ApplyEndfieldAppearance(
     if (p.layout >= 0)
       s.layout_type = static_cast<UIStyle::LayoutType>(p.layout);
   }
-  // Inline preedit is a product preference, so it enables the real composition
-  // path independently of the palette. It is additive: an explicit base style
-  // or app option is never cleared here, and fullscreen layouts keep their own
-  // rule that inline preedit is unsupported.
-  if (p.inline_preedit && !EndfieldFullscreenLayout(s))
-    s.inline_preedit = true;
+  // Inline preedit is a product preference, so this switch decides the real
+  // composition path independently of the palette. It must set both states:
+  // an additive rule left a true weasel.yaml or schema value in place when the
+  // user turned the switch off, which made the switch look inverted.
+  // Fullscreen layouts keep their own rule that inline preedit is unsupported.
+  s.inline_preedit = p.inline_preedit && !EndfieldFullscreenLayout(s);
   if (p.theme != 1)
     return;
   if (high_contrast)
@@ -295,7 +303,8 @@ inline void ApplyEndfieldAppearance(
   const auto ink = EndfieldAbgr(dark ? 0xedededu : 0x161616u);
   const auto secondary = EndfieldAbgr(dark ? 0xa3a3a3u : 0x5c5c5cu);
   const auto chip = EndfieldAbgr(dark ? 0x2e2e2eu : 0xe4e4e0u);
-  const auto signal = EndfieldAbgr(0xfffa00u);
+  // The neon tone is only readable on the dark panel; light panels use amber.
+  const auto signal = EndfieldAbgr(dark ? 0xfffa00u : 0xeead00u);
   const auto on_signal = EndfieldAbgr(0x161616u);
   s.endfield_theme = 1;
   s.endfield_contours = p.contours;
@@ -319,8 +328,12 @@ inline void ApplyEndfieldAppearance(
   // above) keeps the system colors.
   if (p.text_only_highlight) {
     s.endfield_text_only_highlight = true;
-    s.endfield_highlight_color =
-        EndfieldAbgr(static_cast<unsigned>(p.highlight_rgb));
+    unsigned highlight = static_cast<unsigned>(p.highlight_rgb);
+    // Light panels draw this as text, so the legacy default becomes amber.
+    // An explicitly chosen custom color is kept in both modes.
+    if (!dark && highlight == kLegacyEndfieldHighlightRgb)
+      highlight = static_cast<unsigned>(kEndfieldHighlightRgb);
+    s.endfield_highlight_color = EndfieldAbgr(highlight);
   }
   // Preserve disabled pagination and candidate labels from the base theme.
   if (s.prevpage_color & 0xff000000u)
