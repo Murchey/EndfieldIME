@@ -131,3 +131,7 @@ try {
 }
 
 Write-Host 'WinSparkle patch tests passed.'
+# The final regression check intentionally expects git apply --check to fail
+# for CRLF, leaving LASTEXITCODE nonzero. GitHub's Windows PowerShell shell
+# propagates that native exit code unless the script clears it explicitly.
+$global:LASTEXITCODE = 0
