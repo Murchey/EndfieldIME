@@ -240,7 +240,7 @@ void TestCountsAndRates() {
   CHECK(store.RecordCommit(1, 8002, day));
 
   InputStatsSummary day_summary = store.SummaryForDay(day);
-  CHECK_EQ(day_summary.committed_characters, 103);
+  CHECK_EQ(day_summary.candidate_characters, 103);
   CHECK_EQ(day_summary.processed_keydowns, 2);
   CHECK_EQ(day_summary.delete_keydowns, 1);
   CHECK_EQ(day_summary.active_milliseconds, 3001);
@@ -250,34 +250,34 @@ void TestCountsAndRates() {
   CHECK_NEAR(stats::InputStatsDeleteKeyRatio(day_summary), 0.5);
 
   InputStatsSummary lifetime = store.LifetimeSummary();
-  CHECK_EQ(lifetime.committed_characters, 103);
+  CHECK_EQ(lifetime.candidate_characters, 103);
   CHECK_EQ(lifetime.processed_keydowns, 2);
   CHECK_EQ(lifetime.delete_keydowns, 1);
   CHECK_NEAR(stats::InputStatsDeleteKeyRatio(lifetime), 0.5);
 
   InputStatsSummary missing = store.SummaryForDay("2026-12-06");
   CHECK(missing.day == "2026-12-06");
-  CHECK_EQ(missing.committed_characters, 0);
+  CHECK_EQ(missing.candidate_characters, 0);
   CHECK_EQ(missing.processed_keydowns, 0);
   CHECK(missing.active_milliseconds == 0);
 
   InputStatsSummary invalid = store.SummaryForDay("2026-12-32");
   CHECK(invalid.day.empty());
-  CHECK_EQ(invalid.committed_characters, 0);
+  CHECK_EQ(invalid.candidate_characters, 0);
 
   // A zero-character commit is a true no-op and does not advance the idle
   // interval clock.
   CHECK(store.RecordCommit(0, 50000, day));
   CHECK(store.RecordKey(false, 9000, day));  // 999 ms after 8002
   CHECK_EQ(store.SummaryForDay(day).active_milliseconds, 3999);
-  CHECK_EQ(store.SummaryForDay(day).committed_characters, 103);
+  CHECK_EQ(store.SummaryForDay(day).candidate_characters, 103);
 
   // Invalid labels are rejected without becoming an event or moving timers.
   const std::uint64_t before = store.SummaryForDay(day).processed_keydowns;
   CHECK(!store.RecordKey(false, 60000, "2026-02-30"));
   CHECK(!store.RecordCommit(5, 60000, "2026-13-01"));
   CHECK_EQ(store.SummaryForDay(day).processed_keydowns, before);
-  CHECK_EQ(store.SummaryForDay(day).committed_characters, 103);
+  CHECK_EQ(store.SummaryForDay(day).candidate_characters, 103);
   CHECK(!store.last_error().empty());
 
   // A valid call clears the diagnostic error again.
@@ -354,14 +354,14 @@ void TestRetrySemantics() {
   CHECK(store.RecordCommit(1, 7, day, 0));
   CHECK(store.RecordKey(false, 8, day, 0));
   CHECK(store.RecordKey(false, 8, day, 0));
-  CHECK_EQ(store.SummaryForDay(day).committed_characters, 2);
+  CHECK_EQ(store.SummaryForDay(day).candidate_characters, 2);
   CHECK_EQ(store.SummaryForDay(day).processed_keydowns, 2);
   CHECK_EQ(store.SummaryForDay(day).peak_characters_per_minute, 2);
 
   // A retry that reuses a non-zero id is ignored.
   CHECK(store.RecordCommit(5, 9, day, 42));
   CHECK(store.RecordCommit(5, 9, day, 42));
-  CHECK_EQ(store.SummaryForDay(day).committed_characters, 7);
+  CHECK_EQ(store.SummaryForDay(day).candidate_characters, 7);
   CHECK(store.RecordKey(true, 10, day, 43));
   CHECK(store.RecordKey(true, 10, day, 43));
   CHECK_EQ(store.SummaryForDay(day).processed_keydowns, 3);
@@ -369,7 +369,7 @@ void TestRetrySemantics() {
 
   // A new id with an identical payload still records.
   CHECK(store.RecordCommit(5, 9, day, 44));
-  CHECK_EQ(store.SummaryForDay(day).committed_characters, 12);
+  CHECK_EQ(store.SummaryForDay(day).candidate_characters, 12);
 }
 
 // ---------------------------------------------------------------------------
@@ -392,11 +392,11 @@ void TestCrossDayAttribution() {
   const InputStatsSummary a = store.SummaryForDay(first);
   const InputStatsSummary b = store.SummaryForDay(second);
   CHECK_EQ(a.processed_keydowns, 1);
-  CHECK_EQ(a.committed_characters, 0);
+  CHECK_EQ(a.candidate_characters, 0);
   CHECK_EQ(a.active_milliseconds, 0);
   CHECK_EQ(b.processed_keydowns, 1);
   CHECK_EQ(b.delete_keydowns, 1);
-  CHECK_EQ(b.committed_characters, 2);
+  CHECK_EQ(b.candidate_characters, 2);
   CHECK_EQ(b.active_milliseconds, 2000);
   CHECK_EQ(store.LifetimeSummary().active_milliseconds, 2000);
   CHECK_EQ(store.LifetimeSummary().processed_keydowns, 2);
@@ -424,18 +424,18 @@ void TestPersistenceReload() {
     CHECK(store.RecordCommit(6, 2000, day));
     CHECK(store.RecordCommit(2, 9000, day));  // 7000 ms idle
     CHECK(!fs::exists(store.path()));
-    CHECK_EQ(store.Snapshot().lifetime.committed_characters, 8);
+    CHECK_EQ(store.Snapshot().lifetime.candidate_characters, 8);
     CHECK(store.Flush(&error));
     CHECK(fs::exists(store.path()));
-    CHECK_EQ(store.Snapshot().lifetime.committed_characters, 8);
+    CHECK_EQ(store.Snapshot().lifetime.candidate_characters, 8);
   }
 
   const std::string text = ReadBytes(InputStatsStore::FilePathForDirectory(
       directory));
   CHECK(IsAsciiStatsText(text));
-  CHECK(text.find("version\t1\n") != std::string::npos);
-  CHECK(text.find("lifetime\t8\t2\t1\t2000\t8\n") != std::string::npos);
-  CHECK(text.find("day\t2026-12-05\t8\t2\t1\t2000\t8\n") !=
+  CHECK(text.find("version\t2\n") != std::string::npos);
+  CHECK(text.find("lifetime\t8\t0\t2\t1\t2000\t8\n") != std::string::npos);
+  CHECK(text.find("day\t2026-12-05\t8\t0\t2\t1\t2000\t8\n") !=
         std::string::npos);
   CHECK_EQ(CountSubstring(text, "\nday\t"), 1);
   CHECK_EQ(CountSubstring(text, "version\t"), 1);
@@ -455,7 +455,7 @@ void TestPersistenceReload() {
     CHECK(reopened.Load(&error));
     CHECK(!reopened.read_only());
     const InputStatsSummary lifetime = reopened.LifetimeSummary();
-    CHECK_EQ(lifetime.committed_characters, 8);
+    CHECK_EQ(lifetime.candidate_characters, 8);
     CHECK_EQ(lifetime.processed_keydowns, 2);
     CHECK_EQ(lifetime.delete_keydowns, 1);
     CHECK_EQ(lifetime.active_milliseconds, 2000);
@@ -470,8 +470,8 @@ void TestPersistenceReload() {
     InputStatsStore reopened(directory);
     std::string error;
     CHECK(reopened.Load(&error));
-    CHECK_EQ(reopened.LifetimeSummary().committed_characters, 12);
-    CHECK_EQ(reopened.SummaryForDay(day).committed_characters, 12);
+    CHECK_EQ(reopened.LifetimeSummary().candidate_characters, 12);
+    CHECK_EQ(reopened.SummaryForDay(day).candidate_characters, 12);
   }
 
   // A Load refresh sees another store's committed merge without double count.
@@ -486,12 +486,12 @@ void TestPersistenceReload() {
     CHECK(a.RecordCommit(2, 0, day));
     CHECK(a.Flush(&error));
     CHECK(b.Load(&error));
-    CHECK_EQ(b.LifetimeSummary().committed_characters, 2);
+    CHECK_EQ(b.LifetimeSummary().candidate_characters, 2);
     CHECK(b.RecordCommit(3, 100, day));
     CHECK(b.Flush(&error));
     CHECK(a.Load(&error));
-    CHECK_EQ(a.LifetimeSummary().committed_characters, 5);
-    CHECK_EQ(a.SummaryForDay(day).committed_characters, 5);
+    CHECK_EQ(a.LifetimeSummary().candidate_characters, 5);
+    CHECK_EQ(a.SummaryForDay(day).candidate_characters, 5);
   }
 
   // A pending delta survives an explicit Load that refreshes the base.
@@ -503,15 +503,15 @@ void TestPersistenceReload() {
     CHECK(store.Load(&error));
     CHECK(store.RecordCommit(4, 0, day));
     CHECK(store.Load(&error));
-    CHECK_EQ(store.LifetimeSummary().committed_characters, 4);
+    CHECK_EQ(store.LifetimeSummary().candidate_characters, 4);
     CHECK(store.Flush(&error));
-    CHECK_EQ(store.LifetimeSummary().committed_characters, 4);
+    CHECK_EQ(store.LifetimeSummary().candidate_characters, 4);
   }
   {
     InputStatsStore store(pending_dir);
     std::string error;
     CHECK(store.Load(&error));
-    CHECK_EQ(store.LifetimeSummary().committed_characters, 4);
+    CHECK_EQ(store.LifetimeSummary().candidate_characters, 4);
   }
 }
 
@@ -584,7 +584,7 @@ void TestInvalidFilePreservation() {
     std::string error;
     CHECK(store.Load(&error));
     CHECK(!store.read_only());
-    CHECK_EQ(store.LifetimeSummary().committed_characters, 2);
+    CHECK_EQ(store.LifetimeSummary().candidate_characters, 2);
   }
 
   std::string crlf;
@@ -632,13 +632,13 @@ void TestFlushRetryAfterCorruption() {
   WriteBytes(store.path(), valid_bytes);
   CHECK(store.Flush(&error));
   CHECK(!store.read_only());
-  CHECK_EQ(store.LifetimeSummary().committed_characters, 5);
+  CHECK_EQ(store.LifetimeSummary().candidate_characters, 5);
 
   {
     InputStatsStore reopened(directory);
     std::string load_error;
     CHECK(reopened.Load(&load_error));
-    CHECK_EQ(reopened.LifetimeSummary().committed_characters, 5);
+    CHECK_EQ(reopened.LifetimeSummary().candidate_characters, 5);
   }
 }
 
@@ -664,7 +664,7 @@ void TestUserDirectoryMove() {
   {
     InputStatsStore store(moved);
     CHECK(store.Load(&error));
-    CHECK_EQ(store.LifetimeSummary().committed_characters, 7);
+    CHECK_EQ(store.LifetimeSummary().candidate_characters, 7);
   }
 }
 
@@ -704,7 +704,7 @@ void TestBoundedRetention() {
     const InputStatsSnapshot snapshot = store.Snapshot();
     CHECK_EQ(snapshot.days.size(),
              weasel::endfield::kInputStatsRetainedDays);
-    CHECK_EQ(snapshot.lifetime.committed_characters, total);
+    CHECK_EQ(snapshot.lifetime.candidate_characters, total);
     CHECK(snapshot.days.front().day == DateAt(total -
                                                weasel::endfield
                                                    ::kInputStatsRetainedDays));
@@ -755,7 +755,7 @@ void TestSharedStoreThreads() {
   CHECK_EQ(failures.load(), 0);
   CHECK(store.Flush(&error));
   const InputStatsSummary lifetime = store.LifetimeSummary();
-  CHECK_EQ(lifetime.committed_characters, kThreads * kIterations);
+  CHECK_EQ(lifetime.candidate_characters, kThreads * kIterations);
   CHECK_EQ(lifetime.processed_keydowns, kThreads * kIterations);
   CHECK_EQ(lifetime.delete_keydowns, 0);
   CHECK_EQ(lifetime.peak_characters_per_minute, kThreads * kIterations);
@@ -809,7 +809,7 @@ void TestIndependentStoreThreads() {
     std::string error;
     CHECK(store.Load(&error));
     const InputStatsSummary lifetime = store.LifetimeSummary();
-    CHECK_EQ(lifetime.committed_characters, kThreads * kIterations);
+    CHECK_EQ(lifetime.candidate_characters, kThreads * kIterations);
     CHECK_EQ(lifetime.processed_keydowns, kThreads * kIterations);
     CHECK_EQ(lifetime.peak_characters_per_minute, kIterations);
   }
@@ -888,7 +888,7 @@ void TestConcurrentFlushAndRecord() {
   CHECK_EQ(failures.load(), 0);
   CHECK(store.Flush(&error));
   const InputStatsSummary lifetime = store.LifetimeSummary();
-  CHECK_EQ(lifetime.committed_characters, kWriters * kWrites);
+  CHECK_EQ(lifetime.candidate_characters, kWriters * kWrites);
   CHECK_EQ(lifetime.processed_keydowns, kWriters * kWrites);
   CHECK_EQ(lifetime.peak_characters_per_minute, kWriters * kWrites);
 }
@@ -948,7 +948,7 @@ void TestMultiProcess() {
     std::string error;
     CHECK(store.Load(&error));
     const InputStatsSummary lifetime = store.LifetimeSummary();
-    CHECK_EQ(lifetime.committed_characters,
+    CHECK_EQ(lifetime.candidate_characters,
              kProcesses * kIterations * kCharacters);
     CHECK_EQ(lifetime.processed_keydowns, kProcesses * kIterations);
     CHECK_EQ(lifetime.active_milliseconds,
@@ -981,7 +981,7 @@ void TestNoRawIdentifiersStored() {
   CHECK(IsAsciiStatsText(text));
   CHECK(text.find(std::to_string(unique_tick)) == std::string::npos);
   CHECK(text.find(std::to_string(unique_id)) == std::string::npos);
-  CHECK(text.find("day\t2026-12-05\t1\t1\t1\t1\t1\n") !=
+  CHECK(text.find("day\t2026-12-05\t1\t0\t1\t1\t1\t1\n") !=
         std::string::npos);
 }
 
@@ -1045,6 +1045,54 @@ void TestCommittedCharacterCounts() {
   CHECK_EQ(CountCommittedCharacters(L"e\u0301"), 1);
 }
 
+// ---------------------------------------------------------------------------
+// 18. Version 2 splits candidate-confirmed and direct output, and version 1
+//     files stay readable with direct output defaulting to zero.
+// ---------------------------------------------------------------------------
+void TestCandidateDirectSplit() {
+  std::cout << "-- candidate / direct split --\n";
+  const std::string day = "2026-12-05";
+  const fs::path directory = CaseDir("candidate-direct");
+  CHECK(PrepareDir(directory));
+  {
+    InputStatsStore store(directory);
+    std::string error;
+    CHECK(store.Load(&error));
+    CHECK(store.RecordCommit(3, 0, day));
+    CHECK(store.RecordDirect(2, 1000, day));
+    CHECK(store.RecordKey(false, 2000, day));
+    const InputStatsSummary summary = store.SummaryForDay(day);
+    CHECK_EQ(summary.candidate_characters, 3);
+    CHECK_EQ(summary.direct_characters, 2);
+    CHECK_EQ(stats::InputStatsInputCharacters(summary), 5);
+    CHECK_NEAR(stats::InputStatsCandidateRatio(summary), 0.6);
+    CHECK_NEAR(stats::InputStatsKeysPerCharacter(summary), 0.2);
+    CHECK_NEAR(stats::InputStatsAverageCharsPerMinute(summary), 150.0);
+    CHECK(store.Flush(&error));
+  }
+  const std::string text =
+      ReadBytes(InputStatsStore::FilePathForDirectory(directory));
+  CHECK(text.find("version\t2\n") != std::string::npos);
+  CHECK(text.find("lifetime\t3\t2\t1\t0\t2000\t5\n") !=
+        std::string::npos);
+  CHECK(text.find("day\t2026-12-05\t3\t2\t1\t0\t2000\t5\n") !=
+        std::string::npos);
+
+  const fs::path legacy = CaseDir("legacy-v1");
+  CHECK(PrepareDir(legacy));
+  WriteBytes(InputStatsStore::FilePathForDirectory(legacy),
+             "version\t1\n"
+             "lifetime\t4\t2\t1\t1000\t4\n"
+             "day\t2026-12-05\t4\t2\t1\t1000\t4\n");
+  InputStatsStore legacy_store(legacy);
+  std::string error;
+  CHECK(legacy_store.Load(&error));
+  const InputStatsSummary legacy_summary = legacy_store.SummaryForDay(day);
+  CHECK_EQ(legacy_summary.candidate_characters, 4);
+  CHECK_EQ(legacy_summary.direct_characters, 0);
+  CHECK_EQ(legacy_store.LifetimeSummary().candidate_characters, 4);
+}
+
 void Run(const char* name, void (*test)()) {
   std::cout << "\n=== " << name << " ===\n";
   test();
@@ -1090,6 +1138,7 @@ int wmain(int argc, wchar_t** argv) {
   Run("multi-process merge", TestMultiProcess);
   Run("no raw identifiers", TestNoRawIdentifiersStored);
   Run("explicit paths", TestExplicitPaths);
+  Run("candidate / direct split", TestCandidateDirectSplit);
 
   std::cout << "\n"
             << (g_failed == 0 ? "ALL TESTS PASSED" : "TESTS FAILED") << ": "

@@ -143,6 +143,7 @@ enum : int {
   kResetCandidateFont,
   kSavePersonalization,
   kCandidateSpacing = 3510,
+  kInputStats = 3520,
 };
 
 struct NavDef {
@@ -1465,6 +1466,7 @@ void SettingsWindow::CreateControls() {
   SendMessageW(controls_[kCandidateCount], EM_SETLIMITTEXT, 1, 0);
   AddEdit(kCandidateSpacing, personalization, ES_NUMBER | ES_AUTOHSCROLL);
   SendMessageW(controls_[kCandidateSpacing], EM_SETLIMITTEXT, 2, 0);
+  AddButton(kInputStats, personalization, L"记录输入统计");
   AddButton(kImportCandidateFont, personalization, L"导入并使用字体…");
   AddButton(kResetCandidateFont, personalization, L"恢复方案字体");
   AddButton(kSavePersonalization, personalization, L"保存设置");
@@ -1659,6 +1661,10 @@ void SettingsWindow::Layout() {
     Place(kHighlightColor, {left, S(285), left + S(162), S(319)});
     Place(kCandidateCount, {left + S(138), S(340), left + S(188), S(372)});
     Place(kCandidateSpacing, {left + S(138), S(378), left + S(188), S(410)});
+    // Sits next to the save button: the switch is persisted with the draft and
+    // applied by the same maintenance pass as the rest of the appearance.
+    Place(kInputStats,
+          {left, page_bottom - button_h, left + S(300), page_bottom});
     Place(kImportCandidateFont, {left, S(498), left + S(183), S(532)});
     Place(kResetCandidateFont, {left + S(193), S(498), left + S(342), S(532)});
     Place(kSavePersonalization,
@@ -1881,6 +1887,7 @@ void SettingsWindow::SyncAppearanceControls() {
   check(kContours, appearance_.contours);
   check(kInlinePreedit, appearance_.inline_preedit);
   check(kTextHighlight, appearance_.text_only_highlight);
+  check(kInputStats, appearance_.input_stats_enabled);
   SetDlgItemInt(dialog_, kCandidateCount, appearance_.candidate_count, FALSE);
   SetDlgItemInt(dialog_, kCandidateSpacing, appearance_.candidate_spacing, FALSE);
   check(kMotionOff, appearance_.motion == 0);
@@ -2012,6 +2019,8 @@ void SettingsWindow::ReadDraft() {
       SendMessageW(controls_[kInlinePreedit], BM_GETCHECK, 0, 0) == BST_CHECKED;
   appearance_.text_only_highlight =
       SendMessageW(controls_[kTextHighlight], BM_GETCHECK, 0, 0) == BST_CHECKED;
+  appearance_.input_stats_enabled =
+      SendMessageW(controls_[kInputStats], BM_GETCHECK, 0, 0) == BST_CHECKED;
   BOOL count_valid = FALSE;
   const UINT count = GetDlgItemInt(dialog_, kCandidateCount, &count_valid, FALSE);
   if (count_valid && count <= 9)
@@ -3001,7 +3010,8 @@ bool SettingsWindow::OnCommand(int id, int notification) {
     UpdatePreview();
     return TRUE;
   }
-  if ((id == kInlinePreedit || id == kTextHighlight) && notification == BN_CLICKED) {
+  if ((id == kInlinePreedit || id == kTextHighlight || id == kInputStats) &&
+      notification == BN_CLICKED) {
     const bool checked = SendMessageW(controls_[id], BM_GETCHECK, 0, 0) == BST_CHECKED;
     SendMessageW(controls_[id], BM_SETCHECK, checked ? BST_UNCHECKED : BST_CHECKED, 0);
     ReadDraft();

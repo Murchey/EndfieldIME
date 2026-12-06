@@ -41,6 +41,9 @@ class InputStatsRecorder {
   void Commit(std::uint64_t characters) {
     store_.RecordCommit(characters, GetTickCount64(), InputStatsLocalDay());
   }
+  void CommitDirect(std::uint64_t characters) {
+    store_.RecordDirect(characters, GetTickCount64(), InputStatsLocalDay());
+  }
   bool Flush() { return store_.Flush(); }
 
  private:

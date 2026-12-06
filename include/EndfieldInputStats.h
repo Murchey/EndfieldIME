@@ -18,11 +18,13 @@
 // ---------------------------------------------------------------------------
 // Metric definitions
 // ---------------------------------------------------------------------------
-// committed_characters
-//   Sum of the numeric character_count values supplied to RecordCommit. The
-//   caller supplies the number of visible characters confirmed from IME
-//   candidates. This core receives numbers only and never inspects text.
-//   Older persisted aggregates retain their original commit-count semantics.
+// candidate_characters / direct_characters
+//   candidate_characters is the sum supplied to RecordCommit: visible
+//   characters confirmed from an IME candidate. direct_characters is the sum
+//   supplied to RecordDirect: characters that reached the document without a
+//   candidate confirmation (punctuation, Latin text, digits, raw-return
+//   echoes). This core receives numbers only and never inspects text. Version 1
+//   files store one committed column and read as candidate_characters.
 //
 // processed_keydowns
 //   Number of RecordKey calls. Each call represents one logical keydown that
@@ -51,9 +53,18 @@
 //   record independently, their observed intervals are additive after a merge.
 //
 // average_characters_per_minute
-//   committed_characters expressed per minute of active_milliseconds (0 when
-//   active_milliseconds is 0). This is the average typing speed over time that
-//   was actually active, not over wall-clock time including idle pauses.
+//   input characters (candidate + direct) per minute of active_milliseconds
+//   (0 when active_milliseconds is 0). This is the average typing speed over
+//   time that was actually active, not over wall-clock time including idle
+//   pauses.
+//
+// candidate_ratio
+//   candidate_characters / (candidate + direct). Shows how much of the typed
+//   output came from confirmed candidates rather than direct output.
+//
+// keys_per_character
+//   processed_keydowns / (candidate + direct). Average key cost per character;
+//   a scheme-independent efficiency signal.
 //
 // peak_characters_per_minute ("fastest")
 //   The largest number of committed characters observed in any fixed rolling
@@ -110,14 +121,18 @@
 // waits for a disk read, fsync or replace.
 //
 // ---------------------------------------------------------------------------
-// File format (version 1, ASCII TSV)
+// File format (version 2, ASCII TSV; version 1 is still read)
 // ---------------------------------------------------------------------------
 //   # EndfieldIME aggregate input statistics (counts and durations only)
-//   version<TAB>1
-//   lifetime<TAB><chars><TAB><keys><TAB><deletes><TAB><active_ms><TAB><peak_cpm>
-//   day<TAB>YYYY-MM-DD<TAB><chars><TAB><keys><TAB><deletes><TAB><active_ms><TAB><peak_cpm>
+//   version<TAB>2
+//   lifetime<TAB><candidate><TAB><direct><TAB><keys><TAB><deletes><TAB>
+//            <active_ms><TAB><peak_cpm>
+//   day<TAB>YYYY-MM-DD<TAB><candidate><TAB><direct><TAB><keys><TAB><deletes>
+//       <TAB><active_ms><TAB><peak_cpm>
 //
-// Lines beginning with '#' are comments. Numeric fields are unsigned decimal.
+// Version 1 rows have one <chars> column where version 2 has <candidate> and
+// <direct>; version 1 values read as candidate characters. Lines beginning with
+// '#' are comments. Numeric fields are unsigned decimal.
 // The file has exactly one lifetime row; day rows are unique. Duplicate rows,
 // invalid day labels, deletes > keys, unknown row kinds, overlong lines, an
 // over-sized file, a missing lifetime row and an empty file are malformed.
@@ -140,9 +155,13 @@
 namespace weasel {
 namespace endfield {
 
-// Current on-disk format. A file with a larger version is treated as newer and
-// is never overwritten by this build.
-inline constexpr std::uint32_t kInputStatsFormatVersion = 1;
+// Current on-disk format. Version 2 splits committed characters into
+// candidate-confirmed characters and direct output (punctuation, Latin text,
+// numbers and raw-return echoes). Version 1 files are still read and are
+// upgraded on the next flush. A file with a larger version is treated as newer
+// and is never overwritten by this build.
+inline constexpr std::uint32_t kInputStatsFormatVersion = 2;
+inline constexpr std::uint32_t kInputStatsMinReadableVersion = 1;
 // An inter-event gap longer than this is idle time and is not active typing.
 inline constexpr std::uint64_t kInputStatsIdleCutoffMs = 5000;
 // Fixed rolling peak-speed window.
@@ -158,12 +177,24 @@ inline constexpr wchar_t kInputStatsFileName[] = L"endfield.input-stats.tsv";
 // functions below derive ratios and rates. day is empty for lifetime summaries.
 struct InputStatsSummary {
   std::string day;
-  std::uint64_t committed_characters = 0;
+  // Characters confirmed from an IME candidate.
+  std::uint64_t candidate_characters = 0;
+  // Characters that reached the document without a candidate confirmation:
+  // punctuation, Latin text, digits and raw-return echoes.
+  std::uint64_t direct_characters = 0;
   std::uint64_t processed_keydowns = 0;
   std::uint64_t delete_keydowns = 0;
   std::uint64_t active_milliseconds = 0;
   std::uint64_t peak_characters_per_minute = 0;
 };
+
+// Main volume metric: every character that entered the document, however it was
+// committed. Rate and per-character metrics use this denominator so direct
+// output is no longer invisible to the averages.
+inline std::uint64_t InputStatsInputCharacters(
+    const InputStatsSummary& summary) noexcept {
+  return summary.candidate_characters + summary.direct_characters;
+}
 
 // Snapshot of the lifetime row plus every retained day row, ascending by day.
 // The lifetime row includes days that were pruned from the bounded daily set.
@@ -216,13 +247,34 @@ inline bool InputStatsIsValidDay(std::string_view day) noexcept {
   return day_of_month <= limit;
 }
 
-// committed_characters per minute of active typing time. 0 when inactive.
+// Input characters per minute of active typing time. 0 when inactive.
 inline double InputStatsAverageCharsPerMinute(
     const InputStatsSummary& summary) noexcept {
   if (summary.active_milliseconds == 0)
     return 0.0;
-  return static_cast<double>(summary.committed_characters) * 60000.0 /
+  return static_cast<double>(InputStatsInputCharacters(summary)) * 60000.0 /
          static_cast<double>(summary.active_milliseconds);
+}
+
+// Candidate-confirmed share of all input characters. 0 when nothing was typed.
+inline double InputStatsCandidateRatio(
+    const InputStatsSummary& summary) noexcept {
+  const std::uint64_t total = InputStatsInputCharacters(summary);
+  if (total == 0)
+    return 0.0;
+  return static_cast<double>(summary.candidate_characters) /
+         static_cast<double>(total);
+}
+
+// Processed keydowns per input character: how much typing one character cost.
+// 0 when nothing was typed.
+inline double InputStatsKeysPerCharacter(
+    const InputStatsSummary& summary) noexcept {
+  const std::uint64_t total = InputStatsInputCharacters(summary);
+  if (total == 0)
+    return 0.0;
+  return static_cast<double>(summary.processed_keydowns) /
+         static_cast<double>(total);
 }
 
 // delete_keydowns / processed_keydowns. 0 when no keydown was processed.
@@ -246,7 +298,8 @@ static_assert(kInputStatsPeakWindowMs % 1000 == 0,
 static_assert(kPeakBuckets > 0, "peak window must contain at least one second");
 
 struct Totals {
-  std::uint64_t committed_characters = 0;
+  std::uint64_t candidate_characters = 0;
+  std::uint64_t direct_characters = 0;
   std::uint64_t processed_keydowns = 0;
   std::uint64_t delete_keydowns = 0;
   std::uint64_t active_milliseconds = 0;
@@ -260,8 +313,10 @@ inline std::uint64_t SaturatingAdd(std::uint64_t left,
 }
 
 inline void AddTotals(Totals* destination, const Totals& source) noexcept {
-  destination->committed_characters = SaturatingAdd(
-      destination->committed_characters, source.committed_characters);
+  destination->candidate_characters = SaturatingAdd(
+      destination->candidate_characters, source.candidate_characters);
+  destination->direct_characters =
+      SaturatingAdd(destination->direct_characters, source.direct_characters);
   destination->processed_keydowns =
       SaturatingAdd(destination->processed_keydowns,
                     source.processed_keydowns);
@@ -283,7 +338,7 @@ inline Totals Combined(const Totals& left, const Totals& right) noexcept {
 }
 
 inline bool IsZero(const Totals& totals) noexcept {
-  return totals.committed_characters == 0 &&
+  return totals.candidate_characters == 0 && totals.direct_characters == 0 &&
          totals.processed_keydowns == 0 && totals.delete_keydowns == 0 &&
          totals.active_milliseconds == 0 &&
          totals.peak_characters_per_minute == 0;
@@ -308,7 +363,8 @@ inline InputStatsSummary MakeSummary(std::string day,
                                      const Totals& totals) {
   InputStatsSummary summary;
   summary.day = std::move(day);
-  summary.committed_characters = totals.committed_characters;
+  summary.candidate_characters = totals.candidate_characters;
+  summary.direct_characters = totals.direct_characters;
   summary.processed_keydowns = totals.processed_keydowns;
   summary.delete_keydowns = totals.delete_keydowns;
   summary.active_milliseconds = totals.active_milliseconds;
@@ -382,6 +438,7 @@ inline ReadStatus ParseStatsFile(std::string_view bytes, StatsData* data,
 
   bool saw_version = false;
   bool saw_lifetime = false;
+  std::uint32_t format_version = 0;
   std::size_t line_number = 0;
   while (!bytes.empty()) {
     const std::size_t newline = bytes.find('\n');
@@ -416,8 +473,9 @@ inline ReadStatus ParseStatsFile(std::string_view bytes, StatsData* data,
               std::to_string(kInputStatsFormatVersion) + ")";
         return ReadStatus::kNewer;
       }
-      if (version != kInputStatsFormatVersion)
+      if (version < kInputStatsMinReadableVersion)
         return Malformed(error, line_number);
+      format_version = static_cast<std::uint32_t>(version);
       saw_version = true;
       continue;
     }
@@ -426,14 +484,20 @@ inline ReadStatus ParseStatsFile(std::string_view bytes, StatsData* data,
       return Malformed(error, line_number);
 
     if (fields[0] == "lifetime") {
-      if (field_count != 6 || saw_lifetime)
+      // Version 1 stores committed characters only; version 2 adds the direct
+      // output column right after the candidate column.
+      const bool split = format_version >= 2;
+      if (field_count != (split ? 7u : 6u) || saw_lifetime)
         return Malformed(error, line_number);
       Totals totals;
-      if (!ParseUInt64(fields[1], &totals.committed_characters) ||
-          !ParseUInt64(fields[2], &totals.processed_keydowns) ||
-          !ParseUInt64(fields[3], &totals.delete_keydowns) ||
-          !ParseUInt64(fields[4], &totals.active_milliseconds) ||
-          !ParseUInt64(fields[5], &totals.peak_characters_per_minute) ||
+      const std::size_t key_index = split ? 3 : 2;
+      if (!ParseUInt64(fields[1], &totals.candidate_characters) ||
+          (split && !ParseUInt64(fields[2], &totals.direct_characters)) ||
+          !ParseUInt64(fields[key_index], &totals.processed_keydowns) ||
+          !ParseUInt64(fields[key_index + 1], &totals.delete_keydowns) ||
+          !ParseUInt64(fields[key_index + 2], &totals.active_milliseconds) ||
+          !ParseUInt64(fields[key_index + 3],
+                       &totals.peak_characters_per_minute) ||
           totals.delete_keydowns > totals.processed_keydowns)
         return Malformed(error, line_number);
       data->lifetime = totals;
@@ -442,16 +506,20 @@ inline ReadStatus ParseStatsFile(std::string_view bytes, StatsData* data,
     }
 
     if (fields[0] == "day") {
-      if (field_count != 7 || !InputStatsIsValidDay(fields[1]))
+      const bool split = format_version >= 2;
+      if (field_count != (split ? 8u : 7u) || !InputStatsIsValidDay(fields[1]))
         return Malformed(error, line_number);
       if (data->days.size() >= kInputStatsRetainedDays)
         return Malformed(error, line_number);
       Totals totals;
-      if (!ParseUInt64(fields[2], &totals.committed_characters) ||
-          !ParseUInt64(fields[3], &totals.processed_keydowns) ||
-          !ParseUInt64(fields[4], &totals.delete_keydowns) ||
-          !ParseUInt64(fields[5], &totals.active_milliseconds) ||
-          !ParseUInt64(fields[6], &totals.peak_characters_per_minute) ||
+      const std::size_t key_index = split ? 4 : 3;
+      if (!ParseUInt64(fields[2], &totals.candidate_characters) ||
+          (split && !ParseUInt64(fields[3], &totals.direct_characters)) ||
+          !ParseUInt64(fields[key_index], &totals.processed_keydowns) ||
+          !ParseUInt64(fields[key_index + 1], &totals.delete_keydowns) ||
+          !ParseUInt64(fields[key_index + 2], &totals.active_milliseconds) ||
+          !ParseUInt64(fields[key_index + 3],
+                       &totals.peak_characters_per_minute) ||
           totals.delete_keydowns > totals.processed_keydowns)
         return Malformed(error, line_number);
       if (data->days.find(fields[1]) != data->days.end())
@@ -571,7 +639,9 @@ inline std::string SerializeStats(const StatsData& data) {
   output += "\n";
   output += "lifetime";
   output += '\t';
-  output += std::to_string(data.lifetime.committed_characters);
+  output += std::to_string(data.lifetime.candidate_characters);
+  output += '\t';
+  output += std::to_string(data.lifetime.direct_characters);
   output += '\t';
   output += std::to_string(data.lifetime.processed_keydowns);
   output += '\t';
@@ -585,7 +655,9 @@ inline std::string SerializeStats(const StatsData& data) {
     output += "day\t";
     output += entry.first;
     output += '\t';
-    output += std::to_string(entry.second.committed_characters);
+    output += std::to_string(entry.second.candidate_characters);
+    output += '\t';
+    output += std::to_string(entry.second.direct_characters);
     output += '\t';
     output += std::to_string(entry.second.processed_keydowns);
     output += '\t';
@@ -785,6 +857,12 @@ class InputStatsStore {
   bool RecordCommit(std::uint64_t character_count, std::uint64_t tick_ms,
                     std::string_view local_day, std::uint64_t event_id = 0);
 
+  // Records direct output that reached the document without a candidate
+  // confirmation: punctuation, Latin text, digits or a raw-return echo.
+  // character_count == 0 is a no-op; event_id follows RecordKey.
+  bool RecordDirect(std::uint64_t character_count, std::uint64_t tick_ms,
+                    std::string_view local_day, std::uint64_t event_id = 0);
+
   // A valid day with no recorded activity returns a zeroed summary carrying
   // that day. An invalid label returns a default (empty-day) summary.
   InputStatsSummary SummaryForDay(std::string_view local_day) const;
@@ -808,9 +886,9 @@ class InputStatsStore {
   // construction and Load so disk I/O never blocks the recording mutex.
   bool ReadAggregate(input_stats_detail::StatsData* data, bool* read_only,
                      std::string* error) const;
-  bool RecordEvent(bool commit, bool deletion, std::uint64_t character_count,
-                   std::uint64_t tick_ms, std::string_view local_day,
-                   std::uint64_t event_id);
+  bool RecordEvent(bool commit, bool deletion, bool candidate,
+                   std::uint64_t character_count, std::uint64_t tick_ms,
+                   std::string_view local_day, std::uint64_t event_id);
   void UpdateActiveTime(std::uint64_t tick_ms, const std::string& local_day);
   void UpdatePeakWindow(std::uint64_t tick_ms,
                         std::uint64_t character_count);
@@ -1019,19 +1097,27 @@ inline bool InputStatsStore::Flush(std::string* error) {
 inline bool InputStatsStore::RecordKey(bool deletion, std::uint64_t tick_ms,
                                        std::string_view local_day,
                                        std::uint64_t event_id) {
-  return RecordEvent(false, deletion, 0, tick_ms, local_day, event_id);
+  return RecordEvent(false, deletion, false, 0, tick_ms, local_day, event_id);
 }
 
 inline bool InputStatsStore::RecordCommit(std::uint64_t character_count,
                                           std::uint64_t tick_ms,
                                           std::string_view local_day,
                                           std::uint64_t event_id) {
-  return RecordEvent(true, false, character_count, tick_ms, local_day,
+  return RecordEvent(true, false, true, character_count, tick_ms, local_day,
+                     event_id);
+}
+
+inline bool InputStatsStore::RecordDirect(std::uint64_t character_count,
+                                          std::uint64_t tick_ms,
+                                          std::string_view local_day,
+                                          std::uint64_t event_id) {
+  return RecordEvent(true, false, false, character_count, tick_ms, local_day,
                      event_id);
 }
 
 inline bool InputStatsStore::RecordEvent(
-    bool commit, bool deletion, std::uint64_t character_count,
+    bool commit, bool deletion, bool candidate, std::uint64_t character_count,
     std::uint64_t tick_ms, std::string_view local_day,
     std::uint64_t event_id) {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -1060,11 +1146,15 @@ inline bool InputStatsStore::RecordEvent(
   auto& pending_day = pending_.days[day];
   if (commit) {
     UpdatePeakWindow(tick_ms, character_count);
-    pending_day.committed_characters = input_stats_detail::SaturatingAdd(
-        pending_day.committed_characters, character_count);
-    pending_.lifetime.committed_characters =
-        input_stats_detail::SaturatingAdd(
-            pending_.lifetime.committed_characters, character_count);
+    std::uint64_t& day_counter = candidate ? pending_day.candidate_characters
+                                           : pending_day.direct_characters;
+    std::uint64_t& lifetime_counter =
+        candidate ? pending_.lifetime.candidate_characters
+                  : pending_.lifetime.direct_characters;
+    day_counter =
+        input_stats_detail::SaturatingAdd(day_counter, character_count);
+    lifetime_counter =
+        input_stats_detail::SaturatingAdd(lifetime_counter, character_count);
     if (peak_window_characters_ > pending_day.peak_characters_per_minute)
       pending_day.peak_characters_per_minute = peak_window_characters_;
     if (peak_window_characters_ >

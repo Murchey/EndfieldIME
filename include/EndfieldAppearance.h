@@ -68,6 +68,9 @@ struct EndfieldAppearance {
   // 1..9 writes patch/menu/page_size into default.custom.yaml.
   int candidate_count = 7;
   int candidate_spacing = 10;  // Logical pixels, scaled with candidate DPI.
+  // Collect aggregate input statistics. Turning it off stops new recording;
+  // the aggregate rows already on disk are kept.
+  bool input_stats_enabled = true;
   // Internal bookkeeping for that patch, never shown by a settings surface:
   // which value this product wrote and which user-authored value it replaced.
   // A count of 0 restores the captured value (or removes only our own key) so
@@ -130,6 +133,7 @@ inline EndfieldAppearance ReadEndfieldAppearance(std::istream& in) {
       std::string(payload, static_cast<size_t>(in.gcount())));
   EndfieldAppearance p;
   int version = 0, contours = 1, inline_preedit = 1, text_only_highlight = 1;
+  int input_stats_enabled = 1;
   unsigned seen = 0;
   // New keys are optional so files written by older builds keep their former
   // meaning; old builds ignore these keys in the same way.
@@ -138,7 +142,8 @@ inline EndfieldAppearance ReadEndfieldAppearance(std::istream& in) {
       "layout",        "contours",   "motion",         "inline_preedit",
       "text_only_highlight",         "highlight_rgb",  "candidate_count",
       "page_size_owned",             "page_size_previous",
-      "page_size_applied", "candidate_spacing"};
+      "page_size_applied",           "candidate_spacing",
+      "input_stats_enabled"};
   int* values[] = {&version,
                    &p.theme,
                    &p.color_mode,
@@ -153,7 +158,8 @@ inline EndfieldAppearance ReadEndfieldAppearance(std::istream& in) {
                    &p.page_size_owned,
                    &p.page_size_previous,
                    &p.page_size_applied,
-                   &p.candidate_spacing};
+                   &p.candidate_spacing,
+                   &input_stats_enabled};
   constexpr unsigned kKeyCount = sizeof(keys) / sizeof(keys[0]);
   auto trim = [](std::string_view v) -> std::string_view {
     const auto first = v.find_first_not_of(" \t\r");
@@ -186,11 +192,13 @@ inline EndfieldAppearance ReadEndfieldAppearance(std::istream& in) {
   }
   if (inline_preedit < 0 || inline_preedit > 1 ||
       text_only_highlight < 0 || text_only_highlight > 1 || version != 1 ||
-      !ValidEndfieldAppearance(p) || contours < 0 || contours > 1)
+      !ValidEndfieldAppearance(p) || contours < 0 || contours > 1 ||
+      input_stats_enabled < 0 || input_stats_enabled > 1)
     return {};
   p.contours = contours != 0;
   p.inline_preedit = inline_preedit != 0;
   p.text_only_highlight = text_only_highlight != 0;
+  p.input_stats_enabled = input_stats_enabled != 0;
   return p;
 }
 
@@ -214,7 +222,8 @@ inline void WriteEndfieldAppearance(std::ostream& out,
       << "\ncandidate_spacing: " << p.candidate_spacing
       << "\npage_size_owned: " << p.page_size_owned
       << "\npage_size_previous: " << p.page_size_previous
-      << "\npage_size_applied: " << p.page_size_applied << '\n';
+      << "\npage_size_applied: " << p.page_size_applied
+      << "\ninput_stats_enabled: " << int(p.input_stats_enabled) << '\n';
 }
 
 inline bool SaveEndfieldAppearance(const EndfieldAppearance& p,

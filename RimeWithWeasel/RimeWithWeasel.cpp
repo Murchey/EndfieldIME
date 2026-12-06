@@ -107,9 +107,6 @@ void RimeWithWeaselHandler::Initialize() {
     return;
   }
 
-  if (!m_input_stats)
-    m_input_stats = std::make_unique<endfield::InputStatsRecorder>(WeaselUserDataPath());
-
   LOG(INFO) << "Initializing la rime.";
   LOG(INFO) << "calling rime_api->initialize";
   // Maintenance may have relocated the user directory. Reload traits before
@@ -124,6 +121,10 @@ void RimeWithWeaselHandler::Initialize() {
   }
 
   m_appearance = LoadEndfieldAppearance();
+  // The appearance file is the product-level privacy switch: when statistics
+  // are off no recorder exists, so no counters are touched at all.
+  if (m_appearance.input_stats_enabled && !m_input_stats)
+    m_input_stats = std::make_unique<endfield::InputStatsRecorder>(WeaselUserDataPath());
   RimeConfig config = {NULL};
   if (rime_api->config_open("weasel", &config)) {
     if (m_ui) {
@@ -846,7 +847,8 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
 
   SessionStatus& session_status = get_session_status(ipc_id);
   RimeSessionId session_id = session_status.session_id;
-  std::uint64_t committed_characters = 0;
+  std::uint64_t candidate_characters = 0;
+  std::uint64_t direct_characters = 0;
   RIME_STRUCT(RimeCommit, commit);
   if (rime_api->get_commit(session_id, &commit)) {
     actions.push_back("commit");
@@ -869,8 +871,13 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
         submitted != session_status.commit_raw_input)
       candidate_bytes = submitted.size();
     if (candidate_bytes)
-      committed_characters = endfield::CountCommittedCharacters(
+      candidate_characters = endfield::CountCommittedCharacters(
           u8tow(submitted.substr(0, candidate_bytes)));
+    // Anything past the confirmed candidate prefix reached the document
+    // directly: punctuation, Latin text, digits or a raw-return echo.
+    if (submitted.size() > candidate_bytes)
+      direct_characters = endfield::CountCommittedCharacters(
+          u8tow(submitted.substr(candidate_bytes)));
     session_status.commit_candidates.clear();
     session_status.commit_raw_input.clear();
     session_status.candidate_commit_pending = false;
@@ -1069,8 +1076,12 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
   if (!eat(body))
     return false;
 
-  if (committed_characters && m_input_stats)
-    m_input_stats->Commit(committed_characters);
+  if (m_input_stats) {
+    if (candidate_characters)
+      m_input_stats->Commit(candidate_characters);
+    if (direct_characters)
+      m_input_stats->CommitDirect(direct_characters);
+  }
   return true;
 }
 

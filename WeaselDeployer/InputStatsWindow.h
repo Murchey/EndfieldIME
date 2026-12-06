@@ -201,7 +201,7 @@ inline std::wstring FormatPercent(const InputStatsSummary& summary) {
 }
 
 inline bool HasMetrics(const InputStatsSummary& summary) {
-  return summary.committed_characters != 0 ||
+  return InputStatsInputCharacters(summary) != 0 ||
          summary.processed_keydowns != 0 ||
          summary.active_milliseconds != 0 ||
          summary.peak_characters_per_minute != 0;
@@ -1000,7 +1000,8 @@ class StatsWindow {
     for (std::size_t index = 0; index < rows_.size(); ++index) {
       const auto& row = rows_[index];
       const std::wstring text =
-          Widen(row.day) + L"\t" + FormatCount(row.committed_characters) + L"\t" +
+          Widen(row.day) + L"\t" + FormatCount(InputStatsInputCharacters(row)) +
+          L"\t" +
           FormatCount(row.peak_characters_per_minute) + L"\t" +
           FormatDecimal(InputStatsAverageCharsPerMinute(row), 1) + L"\t" +
           FormatPercent(row);
@@ -1043,7 +1044,7 @@ class StatsWindow {
     const int banner_height = show_banner_ ? S(44) : 0;
     banner_ = {left, S(94), right, S(94) + banner_height};
     int top = S(104) + banner_height;
-    lifetime_frame_ = {left, top, right, top + S(148)};
+    lifetime_frame_ = {left, top, right, top + S(172)};
     today_frame_ = {left, lifetime_frame_.bottom + S(12), right,
                     lifetime_frame_.bottom + S(66)};
     const int table_top = today_frame_.bottom + S(16);
@@ -1239,7 +1240,7 @@ class StatsWindow {
     const int height = S(88);
     const int column_width = (rect.right - rect.left) / 4;
     const std::wstring values[4] = {
-        has_lifetime_ ? FormatCount(lifetime_.committed_characters) : L"—",
+        has_lifetime_ ? FormatCount(InputStatsInputCharacters(lifetime_)) : L"—",
         has_lifetime_ ? FormatCount(lifetime_.peak_characters_per_minute)
                       : L"—",
         has_lifetime_ ? FormatDecimal(
@@ -1247,9 +1248,9 @@ class StatsWindow {
                       : L"—",
         has_lifetime_ ? FormatPercent(lifetime_) : L"—",
     };
-    const wchar_t* labels[4] = {L"累计上屏字数", L"峰值速度 字/分",
+    const wchar_t* labels[4] = {L"累计输入字数", L"峰值速度 字/分",
                                 L"平均速度 字/分", L"删除占比"};
-    const wchar_t* notes[4] = {L"候选确认上屏", L"60 秒滚动窗口",
+    const wchar_t* notes[4] = {L"候选 + 直出", L"60 秒滚动窗口",
                                L"仅按活跃时长", L"退格 / 删除按键"};
     for (int index = 0; index < 4; ++index) {
       const int left = rect.left + column_width * index;
@@ -1271,6 +1272,22 @@ class StatsWindow {
                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX |
                      DT_END_ELLIPSIS);
     }
+    std::wstring detail;
+    if (has_lifetime_) {
+      detail = L"候选确认 " +
+               FormatDecimal(InputStatsCandidateRatio(lifetime_) * 100.0, 1) +
+               L"% · 直出 " + FormatCount(lifetime_.direct_characters) +
+               L" 字 · 每字按键 " +
+               FormatDecimal(InputStatsKeysPerCharacter(lifetime_), 2) + L" 次";
+    } else {
+      detail = L"候选确认占比、直出字数与每字按键数会显示在这里。";
+    }
+    DrawTextIn(dc, font_tiny_, detail,
+               {rect.left + S(6), rect.top + S(134), rect.right - S(6),
+                rect.top + S(158)},
+               palette_.ink2,
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX |
+                   DT_END_ELLIPSIS);
     DrawRule(dc, rect.left, rect.bottom - S(12), rect.right, palette_.rule);
   }
 
@@ -1294,7 +1311,8 @@ class StatsWindow {
     const int fields_right = rect.right - S(8);
     const int field_width = (std::max)(S(80), (fields_right - fields_left) / 4);
     const std::wstring values[4] = {
-        has_today_ ? FormatCount(today_summary_.committed_characters) : L"0",
+        has_today_ ? FormatCount(InputStatsInputCharacters(today_summary_))
+                   : L"0",
         has_today_ ? FormatCount(today_summary_.peak_characters_per_minute)
                    : L"—",
         has_today_
@@ -1302,7 +1320,7 @@ class StatsWindow {
             : L"—",
         has_today_ ? FormatPercent(today_summary_) : L"—",
     };
-    const wchar_t* labels[4] = {L"上屏字数", L"峰值 字/分", L"均速 字/分",
+    const wchar_t* labels[4] = {L"输入字数", L"峰值 字/分", L"均速 字/分",
                                 L"删除占比"};
     for (int index = 0; index < 4; ++index) {
       const int left = fields_left + field_width * index;
@@ -1359,7 +1377,7 @@ class StatsWindow {
                 header.bottom},
                palette_.ink2,
                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    DrawTextIn(dc, font_small_, L"上屏字数",
+    DrawTextIn(dc, font_small_, L"输入字数",
                {columns.date, header.top, columns.chars - S(10),
                 header.bottom},
                palette_.ink2,
@@ -1404,7 +1422,7 @@ class StatsWindow {
                    DT_END_ELLIPSIS);
     std::wstring message = status_;
     if (!unavailable_ && !missing_ && !error_)
-      message = L"候选确认上屏后，按日期累计的字数、峰值速度与删除占比会显示在这里。";
+      message = L"候选确认或直接上屏后，按日期累计的字数、峰值速度与删除占比会显示在这里。";
     DrawTextIn(dc, font_small_, message,
                {rect.left + S(34), rect.top + S(96), rect.right - S(24),
                 rect.bottom - S(16)},
@@ -1510,7 +1528,7 @@ class StatsWindow {
                palette_.ink,
                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     DrawTextIn(item->hDC, font_num_,
-               FormatCount(row.committed_characters),
+               FormatCount(InputStatsInputCharacters(row)),
                {columns.date, rect.top, columns.chars - S(10), rect.bottom},
                palette_.ink,
                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);

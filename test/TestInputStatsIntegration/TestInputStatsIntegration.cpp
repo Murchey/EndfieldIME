@@ -163,7 +163,7 @@ std::uint64_t CountScalars(const std::wstring& text) {
 }
 
 void PrintSummary(const char* label, const InputStatsSummary& summary) {
-  std::cout << "       " << label << ": chars=" << summary.committed_characters
+  std::cout << "       " << label << ": chars=" << summary.candidate_characters
             << " keys=" << summary.processed_keydowns
             << " deletes=" << summary.delete_keydowns
             << " active_ms=" << summary.active_milliseconds
@@ -204,7 +204,7 @@ void TestAcceptedKeyAndCommit() {
   CHECK(handler.FlushInputStatistics());
   InputStatsSummary summary = ReadStatsOrZero(g_user_data);
   PrintSummary("after ni+space", summary);
-  CHECK_EQ(summary.committed_characters, 1);
+  CHECK_EQ(summary.candidate_characters, 1);
   CHECK_EQ(summary.processed_keydowns, 3);
   CHECK_EQ(summary.delete_keydowns, 0);
 
@@ -213,7 +213,7 @@ void TestAcceptedKeyAndCommit() {
   CHECK(handler.FlushInputStatistics());
   summary = ReadStatsOrZero(g_user_data);
   CHECK_EQ(summary.processed_keydowns, 3);
-  CHECK_EQ(summary.committed_characters, 1);
+  CHECK_EQ(summary.candidate_characters, 1);
 
   // An unsupported keysym must be rejected by Rime and must not add a keydown.
   const BOOL rejected = SendKey(handler, session_id, ibus::Keycode::F35);
@@ -222,12 +222,12 @@ void TestAcceptedKeyAndCommit() {
   summary = ReadStatsOrZero(g_user_data);
   PrintSummary("after release/rejected", summary);
   CHECK_EQ(summary.processed_keydowns, 3);
-  CHECK_EQ(summary.committed_characters, 1);
+  CHECK_EQ(summary.candidate_characters, 1);
 
   CHECK(fs::is_regular_file(StatsPath(g_user_data)));
   const std::string bytes = ReadBytes(StatsPath(g_user_data));
   CHECK(!bytes.empty());
-  CHECK(bytes.find("version\t1") != std::string::npos);
+  CHECK(bytes.find("version\t2") != std::string::npos);
   CHECK(bytes.find("lifetime\t") != std::string::npos);
 
   handler.RemoveSession(session_id);
@@ -257,7 +257,7 @@ void TestBackspace() {
   CHECK(handler.FlushInputStatistics());
   const InputStatsSummary before = ReadStatsOrZero(g_user_data);
   PrintSummary("before backspace", before);
-  CHECK_EQ(before.committed_characters, 1);
+  CHECK_EQ(before.candidate_characters, 1);
   CHECK_EQ(before.processed_keydowns, 3);
   CHECK_EQ(before.delete_keydowns, 0);
 
@@ -278,7 +278,7 @@ void TestBackspace() {
   PrintSummary("after backspace", after);
   CHECK_EQ(after.processed_keydowns, composing.processed_keydowns + 1);
   CHECK_EQ(after.delete_keydowns, composing.delete_keydowns + 1);
-  CHECK_EQ(after.committed_characters, before.committed_characters);
+  CHECK_EQ(after.candidate_characters, before.candidate_characters);
 
   // A plaintext Backspace after the composition is cleared is passed through by
   // Rime (handled == FALSE), but the server still records the deletion event.
@@ -291,7 +291,7 @@ void TestBackspace() {
   PrintSummary("after passthrough backspace", passthrough);
   CHECK_EQ(passthrough.processed_keydowns, after.processed_keydowns + 1);
   CHECK_EQ(passthrough.delete_keydowns, after.delete_keydowns + 1);
-  CHECK_EQ(passthrough.committed_characters, after.committed_characters);
+  CHECK_EQ(passthrough.candidate_characters, after.candidate_characters);
 
   handler.RemoveSession(session_id);
   handler.Finalize();
@@ -322,7 +322,7 @@ void TestUnsuccessfulEatLine() {
   CHECK(handler.FlushInputStatistics());
   const InputStatsSummary summary = ReadStatsOrZero(g_user_data);
   PrintSummary("after rejected EatLine", summary);
-  CHECK_EQ(summary.committed_characters, 0);
+  CHECK_EQ(summary.candidate_characters, 0);
   // n, i, and space were accepted by Rime before the response sink failed;
   // those keydowns may legitimately be counted. The invariant under test is
   // that no commit scalar was recorded.
@@ -356,7 +356,7 @@ void TestFinalizeReload() {
     CHECK(handler.FlushInputStatistics());
     before = ReadStatsOrZero(g_user_data);
     PrintSummary("before finalize", before);
-    CHECK_EQ(before.committed_characters, 1);
+    CHECK_EQ(before.candidate_characters, 1);
     CHECK_EQ(before.processed_keydowns, 3);
     handler.RemoveSession(session_id);
     handler.Finalize();
@@ -365,7 +365,7 @@ void TestFinalizeReload() {
 
   InputStatsSummary after_finalize = ReadStatsOrZero(g_user_data);
   PrintSummary("after finalize", after_finalize);
-  CHECK_EQ(after_finalize.committed_characters, before.committed_characters);
+  CHECK_EQ(after_finalize.candidate_characters, before.candidate_characters);
   CHECK_EQ(after_finalize.processed_keydowns, before.processed_keydowns);
 
   {
@@ -382,7 +382,7 @@ void TestFinalizeReload() {
     CHECK(handler.FlushInputStatistics());
     const InputStatsSummary reloaded = ReadStatsOrZero(g_user_data);
     PrintSummary("after reload + key", reloaded);
-    CHECK_EQ(reloaded.committed_characters, before.committed_characters);
+    CHECK_EQ(reloaded.candidate_characters, before.candidate_characters);
     CHECK_EQ(reloaded.processed_keydowns, before.processed_keydowns + 1);
     handler.RemoveSession(session_id);
     handler.Finalize();
@@ -439,13 +439,13 @@ void TestNewUserDirectoryReadsStats() {
     CHECK(handler.FlushInputStatistics());
     const InputStatsSummary loaded = ReadStatsOrZero(target_dir);
     PrintSummary("target profile before key", loaded);
-    CHECK_EQ(loaded.committed_characters, source.committed_characters);
+    CHECK_EQ(loaded.candidate_characters, source.candidate_characters);
     CHECK_EQ(loaded.processed_keydowns, source.processed_keydowns);
     CHECK(SendKey(handler, session_id, 'a') != FALSE);
     CHECK(handler.FlushInputStatistics());
     const InputStatsSummary after = ReadStatsOrZero(target_dir);
     PrintSummary("target profile after key", after);
-    CHECK_EQ(after.committed_characters, source.committed_characters);
+    CHECK_EQ(after.candidate_characters, source.candidate_characters);
     CHECK_EQ(after.processed_keydowns, source.processed_keydowns + 1);
     handler.RemoveSession(session_id);
     handler.Finalize();
@@ -480,7 +480,7 @@ void TestEmojiScalar() {
   PrintSummary("emoji commit", summary);
   for (const auto& commit : g_commits)
     std::wcout << L"       commit=[" << commit << L"] scalar=" << CountScalars(commit) << L" units=" << commit.size() << L"\n";
-  CHECK_EQ(summary.committed_characters, 1);
+  CHECK_EQ(summary.candidate_characters, 1);
   bool saw_surrogate_commit = false;
   for (const auto& commit : g_commits) {
     if (CountScalars(commit) == 1 && commit.size() == 2)
@@ -528,7 +528,7 @@ void TestChineseMultiCharacterCandidate() {
   CHECK(handler.FlushInputStatistics());
   const InputStatsSummary after = ReadStatsOrZero(g_user_data);
   PrintSummary("chinese word", after);
-  CHECK_EQ(after.committed_characters - before.committed_characters, expected);
+  CHECK_EQ(after.candidate_characters - before.candidate_characters, expected);
 
   handler.RemoveSession(session_id);
   handler.Finalize();
@@ -561,7 +561,7 @@ void TestRawReturnAndAsciiCandidate() {
   CHECK(handler.FlushInputStatistics());
   const InputStatsSummary raw = ReadStatsOrZero(g_user_data);
   PrintSummary("raw return", raw);
-  CHECK_EQ(raw.committed_characters, before.committed_characters);
+  CHECK_EQ(raw.candidate_characters, before.candidate_characters);
 
   // An English word chosen from the English translator candidate list counts
   // one character per letter, even though the text is ASCII.
@@ -578,7 +578,7 @@ void TestRawReturnAndAsciiCandidate() {
     const std::uint64_t ascii_expected =
         weasel::endfield::CountCommittedCharacters(g_commits.back());
     CHECK(ascii_expected >= 5);
-    CHECK_EQ(ascii.committed_characters - raw.committed_characters,
+    CHECK_EQ(ascii.candidate_characters - raw.candidate_characters,
              ascii_expected);
   }
 
@@ -623,7 +623,7 @@ void TestPunctuationNotCounted() {
   CHECK(handler.FlushInputStatistics());
   const InputStatsSummary inside = ReadStatsOrZero(g_user_data);
   PrintSummary("punctuation in composition", inside);
-  CHECK_EQ(inside.committed_characters - before.committed_characters,
+  CHECK_EQ(inside.candidate_characters - before.candidate_characters,
            candidate_part);
 
   // Punctuation with no composition at all is a plain passthrough.
@@ -631,7 +631,7 @@ void TestPunctuationNotCounted() {
   CHECK(handler.FlushInputStatistics());
   const InputStatsSummary outside = ReadStatsOrZero(g_user_data);
   PrintSummary("punctuation without composition", outside);
-  CHECK_EQ(outside.committed_characters, inside.committed_characters);
+  CHECK_EQ(outside.candidate_characters, inside.candidate_characters);
 
   handler.RemoveSession(session_id);
   handler.Finalize();
@@ -670,7 +670,7 @@ void TestMouseSelectionCountsOnce() {
   const InputStatsSummary once = ReadStatsOrZero(g_user_data);
   PrintSummary("after mouse", once);
   const std::uint64_t counted_once =
-      once.committed_characters - before.committed_characters;
+      once.candidate_characters - before.candidate_characters;
   CHECK(counted_once >= 1);
 
   // A following key must not repeat the same mouse commit.
@@ -678,7 +678,7 @@ void TestMouseSelectionCountsOnce() {
   CHECK(handler.FlushInputStatistics());
   const InputStatsSummary later = ReadStatsOrZero(g_user_data);
   PrintSummary("after following key", later);
-  CHECK_EQ(later.committed_characters, once.committed_characters);
+  CHECK_EQ(later.candidate_characters, once.candidate_characters);
 
   handler.RemoveSession(session_id);
   handler.Finalize();
@@ -716,7 +716,7 @@ void TestKeyboardDigitSelectionCountsOnce() {
   const InputStatsSummary after = ReadStatsOrZero(g_user_data);
   PrintSummary("digit select", after);
   if (expected > 0)
-    CHECK_EQ(after.committed_characters - before.committed_characters,
+    CHECK_EQ(after.candidate_characters - before.candidate_characters,
              expected);
 
   handler.RemoveSession(session_id);
@@ -817,7 +817,7 @@ void TestAutoSelectedCandidateCounted() {
   CHECK(handler.FlushInputStatistics());
   const InputStatsSummary after = ReadStatsOrZero(g_user_data);
   PrintSummary("auto-selected commit", after);
-  CHECK_EQ(after.committed_characters - before.committed_characters, 2);
+  CHECK_EQ(after.candidate_characters - before.candidate_characters, 2);
 
   handler.RemoveSession(session_id);
   handler.Finalize();

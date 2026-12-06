@@ -164,6 +164,7 @@ void TestAppearanceFileDefaults() {
   CHECK(defaults.contours);
   CHECK(defaults.inline_preedit);
   CHECK(defaults.text_only_highlight);
+  CHECK(defaults.input_stats_enabled);
   CHECK_EQ(defaults.candidate_count, 7);
   CHECK_EQ(defaults.candidate_spacing, 10);
   for (int spacing : {0, 10, 40}) {
@@ -180,6 +181,17 @@ void TestAppearanceFileDefaults() {
       "version: 1\ninline_preedit: 0\ntext_only_highlight: 0\ncandidate_count: 0\n");
   CHECK(!explicitly_off.inline_preedit);
   CHECK(!explicitly_off.text_only_highlight);
+  CHECK(!ParseAppearance("version: 1\ninput_stats_enabled: 0\n")
+             .input_stats_enabled);
+  CHECK(ParseAppearance("version: 1\n").input_stats_enabled);
+  {
+    weasel::EndfieldAppearance stats_off;
+    stats_off.input_stats_enabled = false;
+    std::ostringstream written;
+    weasel::WriteEndfieldAppearance(written, stats_off);
+    std::istringstream read_back(written.str());
+    CHECK(!weasel::ReadEndfieldAppearance(read_back).input_stats_enabled);
+  }
   CHECK_EQ(explicitly_off.candidate_count, 0);
 
   // File written before the motion key existed, legacy contours included.
