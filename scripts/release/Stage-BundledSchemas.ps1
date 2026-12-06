@@ -4,6 +4,23 @@ param(
   [string]$Source
 )
 $ErrorActionPreference = 'Stop'
+
+# CI ran this script in a Windows PowerShell host that could not resolve
+# Get-FileHash. Compute SHA-256 through the .NET API so staging does not depend
+# on module auto-loading in the caller's environment.
+function Get-Sha256Hex([string]$Path) {
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+      return ([System.BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '').ToLowerInvariant()
+    } finally {
+      $stream.Dispose()
+    }
+  } finally {
+    $sha.Dispose()
+  }
+}
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 if (-not $Source) { $Source = Join-Path $repo 'schemas/data' }
 if (-not $Destination) { $Destination = Join-Path $repo 'output/bundled-data' }
@@ -21,7 +38,7 @@ foreach ($line in [IO.File]::ReadAllLines($manifestPath)) {
   $relative = $Matches[2].Substring('data/'.Length)
   $manifestFiles += $relative.Replace('/', '\')
   $file = Join-Path $Source $relative
-  if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $expected) {
+  if ((Get-Sha256Hex $file) -ne $expected) {
     throw "Bundled source checksum mismatch: $relative"
   }
 }
@@ -60,7 +77,7 @@ try {
   }
   $manifest = @(Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName | ForEach-Object {
     $relative = $_.FullName.Substring($stage.Length + 1).Replace('\', '/')
-    '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $relative
+    '{0}  {1}' -f (Get-Sha256Hex $_.FullName), $relative
   })
   [IO.File]::WriteAllLines((Join-Path $stage 'bundle.sha256'), $manifest, [Text.Encoding]::ASCII)
   if (Test-Path -LiteralPath $Destination) { [IO.Directory]::Move($Destination, $backup) }

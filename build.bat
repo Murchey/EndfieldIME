@@ -305,7 +305,13 @@ rem ---------------------------------------------------------------------------
   if errorlevel 1 goto error
   copy "%WEASEL_ROOT%\plum\rime-install.bat" output\
   if errorlevel 1 goto error
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%WEASEL_ROOT%\scripts\release\Stage-BundledSchemas.ps1"
+  rem CI runs build.bat from PowerShell 7, where its Windows PowerShell child
+  rem could not resolve Get-FileHash. Prefer pwsh when available, and fall
+  rem back to powershell.exe on machines without it.
+  set "STAGE_PS=powershell.exe"
+  where pwsh.exe >nul 2>nul
+  if not errorlevel 1 set "STAGE_PS=pwsh.exe"
+  "%STAGE_PS%" -NoProfile -ExecutionPolicy Bypass -File "%WEASEL_ROOT%\scripts\release\Stage-BundledSchemas.ps1"
   if errorlevel 1 goto error
   exit /b
 
