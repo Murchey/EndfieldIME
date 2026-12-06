@@ -32,7 +32,7 @@ style:
   fullscreen: false
   inline_preedit: false
   preedit_type: composition
-  display_tray_icon: true
+  display_tray_icon: false
   label_format: "%s."
   mark_text: ""
   hover_type: none # semi_light, hilite
