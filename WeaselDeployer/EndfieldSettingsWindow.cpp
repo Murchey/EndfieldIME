@@ -138,6 +138,7 @@ enum : int {
   kInlinePreedit = 3500,
   kTextHighlight,
   kHighlightColor,
+  kHighlightColorDark,
   kCandidateCount,
   kImportCandidateFont,
   kResetCandidateFont,
@@ -935,7 +936,7 @@ class SettingsWindow {
   void ResetDraft();
   void UpdatePreview();
   void SaveAppearance();
-  void PickHighlightColor();
+  void PickHighlightColor(bool dark);
   void ChangeCandidateFont(bool restore);
   void LoadCandidateFontLabel();
 
@@ -1461,7 +1462,8 @@ void SettingsWindow::CreateControls() {
   const auto personalization = SettingsPage::Personalization;
   AddButton(kInlinePreedit, personalization, L"在文本框中显示输入编码");
   AddButton(kTextHighlight, personalization, L"仅用文字颜色标记当前候选");
-  AddButton(kHighlightColor, personalization, L"选择标记颜色…");
+  AddButton(kHighlightColor, personalization, L"浅色模式选中颜色…");
+  AddButton(kHighlightColorDark, personalization, L"深色模式选中颜色…");
   AddEdit(kCandidateCount, personalization, ES_NUMBER | ES_AUTOHSCROLL);
   SendMessageW(controls_[kCandidateCount], EM_SETLIMITTEXT, 1, 0);
   AddEdit(kCandidateSpacing, personalization, ES_NUMBER | ES_AUTOHSCROLL);
@@ -1659,6 +1661,8 @@ void SettingsWindow::Layout() {
     Place(kInlinePreedit, {left, S(139), controls_right, S(172)});
     Place(kTextHighlight, {left, S(245), controls_right, S(278)});
     Place(kHighlightColor, {left, S(285), left + S(162), S(319)});
+    Place(kHighlightColorDark,
+          {left + S(174), S(285), left + S(336), S(319)});
     Place(kCandidateCount, {left + S(138), S(340), left + S(188), S(372)});
     Place(kCandidateSpacing, {left + S(138), S(378), left + S(188), S(410)});
     // Sits next to the save button: the switch is persisted with the draft and
@@ -1804,7 +1808,10 @@ void SettingsWindow::UpdateControlState() {
       SendMessageW(controls_[kLayoutInherit], BM_GETCHECK, 0, 0) != BST_CHECKED;
   EnableWindow(controls_[kFullscreen], endfield && concrete);
   EnableWindow(controls_[kTextHighlight], endfield);
-  EnableWindow(controls_[kHighlightColor], endfield && appearance_.text_only_highlight);
+  EnableWindow(controls_[kHighlightColor], endfield &&
+                                             appearance_.text_only_highlight);
+  EnableWindow(controls_[kHighlightColorDark],
+               endfield && appearance_.text_only_highlight);
   EnableWindow(controls_[kResetCandidateFont], !candidate_font_label_.empty());
   EnableWindow(controls_[kChangeDataFolder], !!callbacks_.change_data_directory);
 }
@@ -2199,9 +2206,10 @@ void SettingsWindow::SaveAppearance() {
   InvalidateRect(dialog_, nullptr, FALSE);
 }
 
-void SettingsWindow::PickHighlightColor() {
+void SettingsWindow::PickHighlightColor(bool dark) {
   static COLORREF custom[16]{};
-  const auto rgb = static_cast<unsigned>(appearance_.highlight_rgb);
+  const auto rgb = static_cast<unsigned>(
+      dark ? appearance_.highlight_rgb_dark : appearance_.highlight_rgb);
   CHOOSECOLORW chooser{};
   chooser.lStructSize = sizeof(chooser);
   chooser.hwndOwner = dialog_;
@@ -2210,9 +2218,13 @@ void SettingsWindow::PickHighlightColor() {
   chooser.Flags = CC_FULLOPEN | CC_RGBINIT;
   if (!ChooseColorW(&chooser))
     return;
-  appearance_.highlight_rgb = (GetRValue(chooser.rgbResult) << 16) |
-                              (GetGValue(chooser.rgbResult) << 8) |
-                              GetBValue(chooser.rgbResult);
+  const int picked = (GetRValue(chooser.rgbResult) << 16) |
+                     (GetGValue(chooser.rgbResult) << 8) |
+                     GetBValue(chooser.rgbResult);
+  if (dark)
+    appearance_.highlight_rgb_dark = picked;
+  else
+    appearance_.highlight_rgb = picked;
   dirty_ = true;
   UpdatePreview();
   InvalidateRect(dialog_, nullptr, FALSE);
@@ -3028,8 +3040,9 @@ bool SettingsWindow::OnCommand(int id, int notification) {
     }
     return TRUE;
   }
-  if (id == kHighlightColor && notification == BN_CLICKED) {
-    PickHighlightColor();
+  if ((id == kHighlightColor || id == kHighlightColorDark) &&
+      notification == BN_CLICKED) {
+    PickHighlightColor(id == kHighlightColorDark);
     return TRUE;
   }
   if ((id == kImportCandidateFont || id == kResetCandidateFont) && notification == BN_CLICKED) {
@@ -3855,18 +3868,29 @@ void SettingsWindow::DrawPersonalization(HDC dc, const RECT& content) {
              {left, S(172), options_right, S(202)}, palette_.ink2,
              DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
   DrawSection(dc, left, S(205), L"CANDIDATES", L"候选标记与数量");
-  const auto rgb = static_cast<unsigned>(appearance_.highlight_rgb);
-  const RECT swatch{left + S(174), S(290), left + S(202), S(314)};
-  HBRUSH brush = CreateSolidBrush(RGB(rgb >> 16, rgb >> 8, rgb));
-  FillRect(dc, &swatch, brush);
-  DeleteObject(brush);
-  brush = CreateSolidBrush(palette_.rule);
-  FrameRect(dc, &swatch, brush);
-  DeleteObject(brush);
-  wchar_t color[12]{};
-  swprintf_s(color, L"#%06X", rgb);
-  DrawTextIn(dc, font_num_, color, {left + S(211), S(287), options_right, S(317)},
-             palette_.ink2);
+  // One swatch per mode: the two accents are independent settings.
+  const auto light_rgb = static_cast<unsigned>(appearance_.highlight_rgb);
+  const auto dark_rgb = static_cast<unsigned>(appearance_.highlight_rgb_dark);
+  const auto draw_swatch = [&](int x, unsigned rgb) {
+    const RECT swatch{x, S(290), x + S(28), S(314)};
+    HBRUSH brush = CreateSolidBrush(RGB(rgb >> 16, rgb >> 8, rgb));
+    FillRect(dc, &swatch, brush);
+    DeleteObject(brush);
+    brush = CreateSolidBrush(palette_.rule);
+    FrameRect(dc, &swatch, brush);
+    DeleteObject(brush);
+  };
+  draw_swatch(left + S(174), light_rgb);
+  draw_swatch(left + S(352), dark_rgb);
+  wchar_t light_color[12]{};
+  swprintf_s(light_color, L"#%06X", light_rgb);
+  DrawTextIn(dc, font_num_, light_color,
+             {left + S(211), S(287), left + S(346), S(317)}, palette_.ink2);
+  wchar_t dark_color[12]{};
+  swprintf_s(dark_color, L"#%06X", dark_rgb);
+  DrawTextIn(dc, font_num_, dark_color,
+             {left + S(389), S(287), options_right, S(317)}, palette_.ink2);
+  HBRUSH brush = nullptr;
   DrawTextIn(dc, font_ui_, L"每页候选数", {left, S(340), left + S(132), S(372)},
              palette_.ink);
   DrawTextIn(dc, font_tiny_, L"1–9；0 使用方案设置",

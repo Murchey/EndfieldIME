@@ -24,10 +24,11 @@ inline constexpr int kEndfieldCandidateCountInherit = 0;
 inline constexpr int kEndfieldCandidateCountMin = 1;
 inline constexpr int kEndfieldCandidateCountMax = 9;
 
-// Default accent for text-only candidate highlighting, 0xRRGGBB. Amber rather
-// than the old neon yellow: light panels paint this color as text, where the
-// neon tone was unreadable.
-inline constexpr int kEndfieldHighlightRgb = 0xeead00;
+// Default selection accent per mode, 0xRRGGBB. Light panels paint this color
+// as text, so they use amber (the neon tone is unreadable on white). Dark
+// panels keep the skill's signal yellow, which is its intended surface.
+inline constexpr int kEndfieldHighlightRgb = 0xeead00;      // light default
+inline constexpr int kEndfieldHighlightDarkRgb = 0xfffa00;  // dark default
 
 // The neon accent shipped before the light-mode contrast fix. Light mode
 // remaps it so profiles that never customized the color stay readable.
@@ -62,8 +63,10 @@ struct EndfieldAppearance {
   // no border and no mark. The choice is encoded in the existing serialized
   // UIStyle color fields below, so the wire format and renderer stay unchanged.
   bool text_only_highlight = true;
-  // 0xRRGGBB accent used by text_only_highlight. Zero means transparent.
-  int highlight_rgb = kEndfieldHighlightRgb;
+  // 0xRRGGBB selection accent, one per mode. Both drive the candidate plate
+  // and, with text_only_highlight, the selected text color.
+  int highlight_rgb = kEndfieldHighlightRgb;           // light panels
+  int highlight_rgb_dark = kEndfieldHighlightDarkRgb;  // dark panels
   // Rime menu/page_size patch: 0 follows the deployed configuration (no patch),
   // 1..9 writes patch/menu/page_size into default.custom.yaml.
   int candidate_count = 7;
@@ -112,6 +115,7 @@ inline bool ValidEndfieldAppearance(const EndfieldAppearance& p) {
          p.layout >= -1 && p.layout < UIStyle::LAYOUT_TYPE_LAST &&
          p.motion >= kEndfieldMotionOff && p.motion <= kEndfieldMotionFull &&
          p.highlight_rgb >= 0 && p.highlight_rgb <= 0xffffff &&
+         p.highlight_rgb_dark >= 0 && p.highlight_rgb_dark <= 0xffffff &&
          ValidEndfieldCandidateCount(p.candidate_count) &&
          p.candidate_spacing >= 0 && p.candidate_spacing <= 40 &&
          (p.page_size_owned == 0 || p.page_size_owned == 1) &&
@@ -143,7 +147,7 @@ inline EndfieldAppearance ReadEndfieldAppearance(std::istream& in) {
       "text_only_highlight",         "highlight_rgb",  "candidate_count",
       "page_size_owned",             "page_size_previous",
       "page_size_applied",           "candidate_spacing",
-      "input_stats_enabled"};
+      "input_stats_enabled",         "highlight_rgb_dark"};
   int* values[] = {&version,
                    &p.theme,
                    &p.color_mode,
@@ -159,7 +163,8 @@ inline EndfieldAppearance ReadEndfieldAppearance(std::istream& in) {
                    &p.page_size_previous,
                    &p.page_size_applied,
                    &p.candidate_spacing,
-                   &input_stats_enabled};
+                   &input_stats_enabled,
+                   &p.highlight_rgb_dark};
   constexpr unsigned kKeyCount = sizeof(keys) / sizeof(keys[0]);
   auto trim = [](std::string_view v) -> std::string_view {
     const auto first = v.find_first_not_of(" \t\r");
@@ -218,6 +223,7 @@ inline void WriteEndfieldAppearance(std::ostream& out,
       << "\ninline_preedit: " << int(p.inline_preedit)
       << "\ntext_only_highlight: " << int(p.text_only_highlight)
       << "\nhighlight_rgb: " << p.highlight_rgb
+      << "\nhighlight_rgb_dark: " << p.highlight_rgb_dark
       << "\ncandidate_count: " << p.candidate_count
       << "\ncandidate_spacing: " << p.candidate_spacing
       << "\npage_size_owned: " << p.page_size_owned
@@ -312,8 +318,14 @@ inline void ApplyEndfieldAppearance(
   const auto ink = EndfieldAbgr(dark ? 0xedededu : 0x161616u);
   const auto secondary = EndfieldAbgr(dark ? 0xa3a3a3u : 0x5c5c5cu);
   const auto chip = EndfieldAbgr(dark ? 0x2e2e2eu : 0xe4e4e0u);
-  // The neon tone is only readable on the dark panel; light panels use amber.
-  const auto signal = EndfieldAbgr(dark ? 0xfffa00u : 0xeead00u);
+  // Each mode has its own selection accent: amber on light panels (the skill
+  // forbids yellow text on white), the skill's signal yellow on dark panels.
+  // The light slot keeps the legacy migration: profiles written before the
+  // neon contrast fix still store #FFFA00 there and would be unreadable.
+  int signal_rgb = dark ? p.highlight_rgb_dark : p.highlight_rgb;
+  if (!dark && static_cast<unsigned>(signal_rgb) == kLegacyEndfieldHighlightRgb)
+    signal_rgb = kEndfieldHighlightRgb;
+  const auto signal = EndfieldAbgr(static_cast<unsigned>(signal_rgb));
   const auto on_signal = EndfieldAbgr(0x161616u);
   s.endfield_theme = 1;
   s.endfield_contours = p.contours;
@@ -337,12 +349,8 @@ inline void ApplyEndfieldAppearance(
   // above) keeps the system colors.
   if (p.text_only_highlight) {
     s.endfield_text_only_highlight = true;
-    unsigned highlight = static_cast<unsigned>(p.highlight_rgb);
-    // Light panels draw this as text, so the legacy default becomes amber.
-    // An explicitly chosen custom color is kept in both modes.
-    if (!dark && highlight == kLegacyEndfieldHighlightRgb)
-      highlight = static_cast<unsigned>(kEndfieldHighlightRgb);
-    s.endfield_highlight_color = EndfieldAbgr(highlight);
+    // The selected text uses the same per-mode accent as the plate.
+    s.endfield_highlight_color = signal;
   }
   // Preserve disabled pagination and candidate labels from the base theme.
   if (s.prevpage_color & 0xff000000u)

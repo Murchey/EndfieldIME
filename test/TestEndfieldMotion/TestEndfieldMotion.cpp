@@ -184,6 +184,19 @@ void TestAppearanceFileDefaults() {
   CHECK(!ParseAppearance("version: 1\ninput_stats_enabled: 0\n")
              .input_stats_enabled);
   CHECK(ParseAppearance("version: 1\n").input_stats_enabled);
+  CHECK_EQ(ParseAppearance("version: 1\n").highlight_rgb_dark,
+           weasel::kEndfieldHighlightDarkRgb);
+  {
+    weasel::EndfieldAppearance split;
+    split.highlight_rgb = 0x010203;
+    split.highlight_rgb_dark = 0x040506;
+    std::ostringstream written;
+    weasel::WriteEndfieldAppearance(written, split);
+    std::istringstream read_back(written.str());
+    const auto parsed = weasel::ReadEndfieldAppearance(read_back);
+    CHECK_EQ(parsed.highlight_rgb, 0x010203);
+    CHECK_EQ(parsed.highlight_rgb_dark, 0x040506);
+  }
   {
     weasel::EndfieldAppearance stats_off;
     stats_off.input_stats_enabled = false;
@@ -427,6 +440,42 @@ void TestApplyAppearance() {
            weasel::EndfieldAbgr(0xfffa00));
   CHECK_EQ(dark_marker_style.endfield_highlight_color,
            weasel::EndfieldAbgr(0xfffa00));
+
+  // Each mode has its own selection accent, and the plate follows it too.
+  weasel::EndfieldAppearance split_marker;
+  split_marker.color_mode = 1;
+  split_marker.text_only_highlight = true;
+  split_marker.highlight_rgb = 0x123456;
+  split_marker.highlight_rgb_dark = 0x654321;
+  weasel::UIStyle split_light = base;
+  weasel::ApplyEndfieldAppearance(split_light, split_marker, false, false);
+  CHECK_EQ(split_light.hilited_candidate_back_color,
+           weasel::EndfieldAbgr(0x123456));
+  CHECK_EQ(split_light.endfield_highlight_color,
+           weasel::EndfieldAbgr(0x123456));
+  weasel::EndfieldAppearance split_marker_dark = split_marker;
+  split_marker_dark.color_mode = 2;
+  weasel::UIStyle split_dark = base;
+  weasel::ApplyEndfieldAppearance(split_dark, split_marker_dark, true, false);
+  CHECK_EQ(split_dark.hilited_candidate_back_color,
+           weasel::EndfieldAbgr(0x654321));
+  CHECK_EQ(split_dark.endfield_highlight_color,
+           weasel::EndfieldAbgr(0x654321));
+
+  // Defaults: amber on light panels, the skill's signal yellow on dark ones.
+  weasel::EndfieldAppearance split_defaults;
+  split_defaults.color_mode = 1;
+  weasel::UIStyle defaults_light = base;
+  weasel::ApplyEndfieldAppearance(defaults_light, split_defaults, false, false);
+  CHECK_EQ(defaults_light.hilited_candidate_back_color,
+           weasel::EndfieldAbgr(weasel::kEndfieldHighlightRgb));
+  weasel::EndfieldAppearance split_defaults_dark = split_defaults;
+  split_defaults_dark.color_mode = 2;
+  weasel::UIStyle defaults_dark = base;
+  weasel::ApplyEndfieldAppearance(defaults_dark, split_defaults_dark, true,
+                                  false);
+  CHECK_EQ(defaults_dark.hilited_candidate_back_color,
+           weasel::EndfieldAbgr(weasel::kEndfieldHighlightDarkRgb));
 
   // Out-of-range saved value is clamped, never trusted blindly.
   weasel::EndfieldAppearance oversized = p;
