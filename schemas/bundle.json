@@ -159,8 +159,9 @@
   "rare_characters": {
     "filter_enabled": false,
     "annotation_enabled": false,
-    "big_character_table": "not_bundled",
-    "note": "Rare characters present in the bundled standard tables remain selectable. The optional 41448 table and any charset filter/annotation layer are intentionally omitted.",
+    "big_character_table": "bundled",
+    "big_character_table_path": "data/cn_dicts/41448.dict.yaml",
+    "note": "The 41448 big character table is bundled and imported after 8105 so rare characters are reachable with ordinary weights; no charset filter or rare-character annotation layer is enabled.",
     "probes": [
       {
         "schema": "rime_ice",
@@ -182,7 +183,6 @@
   },
   "excluded": {
     "nine_key_schema": "t9",
-    "upstream_big_dictionary": "cn_dicts/41448.dict.yaml",
     "legacy_pinyin_schemes": [
       "luna_pinyin",
       "terra_pinyin",
@@ -199,6 +199,7 @@
     "data/custom_phrase_double.txt",
     "data/rime_ice.dict.yaml",
     "data/cn_dicts/8105.dict.yaml",
+    "data/cn_dicts/41448.dict.yaml",
     "data/cn_dicts/base.dict.yaml",
     "data/cn_dicts/ext.dict.yaml",
     "data/cn_dicts/tencent.dict.yaml",

@@ -67,11 +67,14 @@ are otherwise byte-for-byte upstream:
    - `[五笔][WEASEL] 极点五笔86` (`wubi86_jidian`)
 2. **Nine-key removed** — `t9.schema.yaml`, the `t9` schema-list entry, and
    the Hamster-specific `custom_phrase_t9` are not bundled.
-3. **Rare characters not filtered** — the optional 41,448-character table
-   (`cn_dicts/41448.dict.yaml`) and every 九宫格 file are absent. Characters
-   already present in the shipped `8105` and word dictionaries remain
-   selectable. No `charset_filter` or rare-character annotation layer is
-   enabled. In the Wubi schema the upstream `extended_charset` switch was
+3. **Rare characters not filtered** — the 41,448-character big table
+   (`cn_dicts/41448.dict.yaml`, pinned from `iDvel/rime-ice` `main`, version
+   `2026-07-01`) is bundled and imported immediately after `cn_dicts/8105`, so
+   rare characters keep ordinary weights and rank after the 8,105 common ones.
+   Every 九宫格 file is still absent. No `charset_filter` or rare-character
+   annotation layer is enabled. `wubi86_jidian_extra_district` (the upstream
+   administrative-region table, version `2022-12-16`) is likewise bundled and
+   imported after the Wubi extra table. In the Wubi schema the upstream `extended_charset` switch was
    removed and `translator/enable_charset_filter` is set to `false`, so the
    Jidian table is not narrowed to its "常用" subset.
 4. **Canonical default** — `data/default.yaml` is a trimmed fork of the

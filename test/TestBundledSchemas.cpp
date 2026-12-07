@@ -71,6 +71,41 @@ int main(int argc, char** argv) {
     }
     api->process_key(session, 0xff1b, 0);
   }
+  // Paged scan: a rare character ranks far below the seven common ones, so the
+  // probe walks the whole menu instead of only the first page.
+  const auto menu_contains = [&](const char* expected, int max_pages) {
+    for (int page = 0; page <= max_pages; ++page) {
+      if (page > 0) api->process_key(session, 0xff56, 0);  // Page_Down
+      RIME_STRUCT(RimeContext, context);
+      if (!api->get_context(session, &context)) return false;
+      bool found = false;
+      for (int i = 0; i < context.menu.num_candidates; ++i) {
+        const auto& candidate = context.menu.candidates[i];
+        if (candidate.text && std::string(candidate.text) == expected) {
+          found = true;
+          break;
+        }
+      }
+      const bool last = context.menu.is_last_page;
+      api->free_context(&context);
+      if (found) return true;
+      if (last) return false;
+    }
+    return false;
+  };
+
+  const auto big_table_probe = [&](const char* id, const char* code,
+                                   const char* expected) {
+    api->clear_composition(session);
+    if (!api->select_schema(session, id)) { ++failed; return; }
+    api->set_option(session, "ascii_mode", false);
+    for (const char* key = code; *key; ++key) api->process_key(session, *key, 0);
+    const bool found = menu_contains(expected, 400);
+    std::cout << "BIGTABLE " << id << " code=" << code << " text=" << expected
+              << " present=" << found << "\n";
+    if (!found) ++failed;
+  };
+
   const auto rare_probe = [&](const char* id, const char* code, const char* expected) {
     api->clear_composition(session);
     if (!api->select_schema(session, id)) { ++failed; return; }
@@ -93,6 +128,10 @@ int main(int argc, char** argv) {
   };
   rare_probe("rime_ice", "cei", "𤭢");
   rare_probe("wubi86_jidian", "aej", "﨟");
+  // The bundled 41448 big table must stay imported after 8105. This character
+  // is absent from 8105, so it is only reachable while the big table is
+  // enabled; a commented-out import would silently drop it again.
+  big_table_probe("rime_ice", "cun", "拵");
   if (ids.size() != 9) ++failed;
   if (!RimeFindModule("lua")) { std::cerr << "Lua plugin missing\n"; ++failed; }
   api->clear_composition(session);

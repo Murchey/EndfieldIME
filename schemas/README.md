@@ -51,8 +51,9 @@ YAML references those relative paths.
 3. The installer must include recursive data content, not just top-level
    `data/*.yaml`: it needs `data/lua/**`, `data/cn_dicts/**`,
    `data/en_dicts/**`, `data/opencc/*.txt`, and `data/*.ico` as well.
-4. Do not stage `t9.schema.yaml`, `cn_dicts/41448.dict.yaml`, or
-   `essay.txt` for this data set.
+4. Do not stage `t9.schema.yaml` or `essay.txt` for this data set. The
+   `cn_dicts/41448.dict.yaml` big character table **is** bundled and imported
+   right after `8105`, so rare characters are reachable at normal weights.
 5. Keep `data/weasel.yaml` under the owner of the Weasel UI configuration; it
    is not part of this schema snapshot.
 
