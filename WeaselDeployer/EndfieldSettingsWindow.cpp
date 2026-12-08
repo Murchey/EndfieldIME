@@ -805,6 +805,14 @@ class SettingsWindow {
         SetForegroundWindow(dialog);
         self->SetFocusForPage();
         return TRUE;
+      case WM_MOUSEWHEEL:
+        // The wheel follows the focused window, and inside a dialog that is the
+        // dialog itself. Forward it to the list under the pointer so the picker
+        // scrolls without requiring a click on the list first.
+        if (self->ForwardWheelToCursor(
+                static_cast<int>(static_cast<short>(HIWORD(wparam))), lparam))
+          return TRUE;
+        return FALSE;
       case WM_COMMAND:
         return self->OnCommand(LOWORD(wparam), HIWORD(wparam));
       case WM_PAINT:
@@ -889,6 +897,8 @@ class SettingsWindow {
   void DrawInstallPicker(HDC dc, const RECT& content);
   void ToggleSchemaSelection(int index);
   void OnSchemaListClick(HWND list, LPARAM lparam);
+  bool ForwardWheelToCursor(int delta, LPARAM screen_point);
+  static void ResetOwnerDrawList(HWND list, int row_height);
   void OnSize();
   void PositionPreview();
   void OnMinMaxInfo(MINMAXINFO* info);
@@ -1946,7 +1956,7 @@ void SettingsWindow::PopulateSchemes() {
   if (it == controls_.end())
     return;
   HWND list = it->second;
-  SendMessageW(list, LB_RESETCONTENT, 0, 0);
+  ResetOwnerDrawList(list, S(34));
   for (size_t i = 0; i < schemes_.size(); ++i) {
     const auto name = u8tow(schemes_[i].name.empty() ? schemes_[i].color_scheme_id
                                                      : schemes_[i].name);
@@ -1956,7 +1966,6 @@ void SettingsWindow::PopulateSchemes() {
                  static_cast<LPARAM>(i));
   }
   ShowWindow(list, schemes_.empty() ? SW_HIDE : SW_SHOW);
-  SendMessageW(list, LB_SETITEMHEIGHT, 0, S(34));
   UpdateSchemeSelection();
 }
 
@@ -2315,7 +2324,7 @@ void SettingsWindow::PopulateSchemas() {
   if (it == controls_.end())
     return;
   HWND list = it->second;
-  SendMessageW(list, LB_RESETCONTENT, 0, 0);
+  ResetOwnerDrawList(list, S(56));
   for (size_t i = 0; i < schemas_.size(); ++i) {
     const auto label = std::to_wstring(i + 1) + L" " + schemas_[i].name;
     SendMessageW(list, LB_ADDSTRING, 0,
@@ -2323,7 +2332,6 @@ void SettingsWindow::PopulateSchemas() {
     SendMessageW(list, LB_SETITEMDATA, static_cast<WPARAM>(i),
                  static_cast<LPARAM>(i));
   }
-  SendMessageW(list, LB_SETITEMHEIGHT, 0, S(56));
   if (!schemas_.empty()) {
     SendMessageW(list, LB_SETCURSEL, 0, 0);
     UpdateSchemaDetails();
@@ -2461,6 +2469,33 @@ void SettingsWindow::ToggleSchemaSelection(int index) {
   UpdateSchemaDetails();
 }
 
+// Owner-draw fixed list boxes size their scroll page from the row height that
+// was in effect when items were added. Setting LB_SETITEMHEIGHT afterwards
+// leaves that page stale, so the control believes every row fits: no scrollbar,
+// no wheel scrolling, and rows below the fold are unreachable. Clearing the
+// content and applying the height here forces every populate path through the
+// only ordering that works.
+void SettingsWindow::ResetOwnerDrawList(HWND list, int row_height) {
+  SendMessageW(list, LB_RESETCONTENT, 0, 0);
+  SendMessageW(list, LB_SETITEMHEIGHT, 0, row_height);
+}
+
+bool SettingsWindow::ForwardWheelToCursor(int delta, LPARAM screen_point) {
+  POINT point{static_cast<short>(LOWORD(screen_point)),
+              static_cast<short>(HIWORD(screen_point))};
+  HWND target = WindowFromPoint(point);
+  if (!target)
+    return false;
+  for (const int id : {kSchemaList, kSchemeList, kDictList, kBackupList}) {
+    const auto control = controls_.find(id);
+    if (control == controls_.end() || control->second != target)
+      continue;
+    SendMessageW(target, WM_MOUSEWHEEL, MAKEWPARAM(0, delta), screen_point);
+    return true;
+  }
+  return false;
+}
+
 void SettingsWindow::OnSchemaListClick(HWND list, LPARAM lparam) {
   const LRESULT hit = SendMessageW(list, LB_ITEMFROMPOINT, 0, lparam);
   if (HIWORD(hit) != 0)
@@ -2521,14 +2556,13 @@ void SettingsWindow::PopulateDictionaries() {
   if (it == controls_.end())
     return;
   HWND list = it->second;
-  SendMessageW(list, LB_RESETCONTENT, 0, 0);
+  ResetOwnerDrawList(list, S(48));
   for (size_t i = 0; i < dictionaries_.size(); ++i) {
     SendMessageW(list, LB_ADDSTRING, 0,
                  reinterpret_cast<LPARAM>(dictionaries_[i].name.c_str()));
     SendMessageW(list, LB_SETITEMDATA, static_cast<WPARAM>(i),
                  static_cast<LPARAM>(i));
   }
-  SendMessageW(list, LB_SETITEMHEIGHT, 0, S(48));
   if (!dictionaries_.empty())
     SendMessageW(list, LB_SETCURSEL, 0, 0);
   ShowWindow(list, dictionaries_.empty() ? SW_HIDE : SW_SHOW);
@@ -2674,7 +2708,7 @@ void SettingsWindow::PopulateBackupList() {
   if (it == controls_.end())
     return;
   HWND list = it->second;
-  SendMessageW(list, LB_RESETCONTENT, 0, 0);
+  ResetOwnerDrawList(list, S(32));
   if (restore_mode_) {
     for (size_t i = 0; i < manifest_items_.size(); ++i) {
       SendMessageW(list, LB_ADDSTRING, 0,
@@ -2682,7 +2716,6 @@ void SettingsWindow::PopulateBackupList() {
       SendMessageW(list, LB_SETITEMDATA, static_cast<WPARAM>(i),
                    static_cast<LPARAM>(i));
     }
-    SendMessageW(list, LB_SETITEMHEIGHT, 0, S(32));
     if (!manifest_items_.empty())
       SendMessageW(list, LB_SETSEL, TRUE, static_cast<LPARAM>(-1));
     SendMessageW(list, LB_SETCURSEL, 0, 0);
@@ -2693,7 +2726,6 @@ void SettingsWindow::PopulateBackupList() {
       SendMessageW(list, LB_SETITEMDATA, static_cast<WPARAM>(i),
                    static_cast<LPARAM>(i));
     }
-    SendMessageW(list, LB_SETITEMHEIGHT, 0, S(32));
     if (!backup_files_.empty())
       SendMessageW(list, LB_SETSEL, TRUE, static_cast<LPARAM>(-1));
     SendMessageW(list, LB_SETCURSEL, 0, 0);
