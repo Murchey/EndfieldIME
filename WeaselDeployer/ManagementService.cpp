@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <fstream>
 #include <initializer_list>
 #include <map>
@@ -159,6 +160,44 @@ bool IsRecipe(const std::wstring& name) {
          (EndsWith(name, L".schema.yaml") || EndsWith(name, L".dict.yaml"));
 }
 
+// Imported packages may keep dictionaries, Lua scripts and OpenCC data in
+// subdirectories. Validate every component instead of rejecting '/' outright,
+// so "cn_dicts/base.dict.yaml" is a legal relative path while "..\escape" is
+// still refused.
+bool SafeRelativeName(const std::wstring& value,
+                      std::wstring* normalized = nullptr) {
+  if (value.empty() || value.size() > 1024 || value.front() == L'/' ||
+      value.front() == L'\\')
+    return false;
+  std::wstring result;
+  size_t begin = 0;
+  for (;;) {
+    const size_t end = value.find_first_of(L"/\\", begin);
+    const size_t stop = end == std::wstring::npos ? value.size() : end;
+    const std::wstring part = value.substr(begin, stop - begin);
+    if (!SafeName(part))
+      return false;
+    if (!result.empty())
+      result += L'/';
+    result += part;
+    if (end == std::wstring::npos)
+      break;
+    begin = end + 1;
+    if (begin >= value.size())
+      return false;
+  }
+  if (normalized)
+    *normalized = result;
+  return true;
+}
+
+bool IsRecipePath(const std::wstring& name) {
+  std::wstring normalized;
+  return SafeRelativeName(name, &normalized) &&
+         (EndsWith(normalized, L".schema.yaml") ||
+          EndsWith(normalized, L".dict.yaml"));
+}
+
 bool IsBackupName(const std::wstring& name) {
   static const std::set<std::wstring, OrdinalLess> core = {
       L"default.yaml", L"default.custom.yaml", L"weasel.yaml",
@@ -209,6 +248,67 @@ bool CheckFile(const fs::path& path) {
                FILE_ATTRIBUTE_DEVICE))
     throw Error(L"文件不是普通文件或是链接：\n" + path.wstring());
   return true;
+}
+
+// Exists check for relative package paths. A missing parent just means the
+// target file is absent; an existing parent that is not a real directory (for
+// example a reparse point) must be reported instead of silently skipped.
+bool ExistingRelativeFile(const fs::path& root, const std::wstring& relative) {
+  std::wstring normalized;
+  if (!SafeRelativeName(relative, &normalized))
+    throw Error(L"不支持的相对路径：\n" + relative);
+  const fs::path rel(normalized);
+  fs::path current = root;
+  for (auto it = rel.begin(); it != rel.end(); ++it) {
+    current /= *it;
+    const bool last = std::next(it) == rel.end();
+    const DWORD attrs = Attributes(current);
+    if (attrs == INVALID_FILE_ATTRIBUTES)
+      return false;
+    if (last) {
+      if (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT |
+                   FILE_ATTRIBUTE_DEVICE))
+        throw Error(L"路径不是普通文件：\n" + current.wstring());
+      return true;
+    }
+    if (!(attrs & FILE_ATTRIBUTE_DIRECTORY) ||
+        (attrs & FILE_ATTRIBUTE_REPARSE_POINT))
+      throw Error(L"路径包含链接或不是目录：\n" + current.wstring());
+  }
+  return false;
+}
+
+void EnsureTargetParents(const fs::path& root, const fs::path& target,
+                         std::vector<fs::path>* created) {
+  const fs::path rel = target.lexically_relative(root);
+  if (rel.empty() || rel == target ||
+      rel.lexically_normal().native().rfind(L"..", 0) == 0)
+    throw Error(L"目标路径不在数据目录内：\n" + target.wstring());
+  fs::path current = root;
+  for (auto it = rel.begin(); it != rel.end(); ++it) {
+    if (std::next(it) == rel.end())
+      break;
+    current /= *it;
+    const DWORD attrs = Attributes(current);
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+      if (!CreateDirectoryW(current.c_str(), nullptr))
+        throw Error(L"无法创建目录：\n" + current.wstring());
+      if (created)
+        created->push_back(current);
+      continue;
+    }
+    if (!(attrs & FILE_ATTRIBUTE_DIRECTORY) ||
+        (attrs & FILE_ATTRIBUTE_REPARSE_POINT))
+      throw Error(L"目录路径被文件或链接占用：\n" + current.wstring());
+  }
+}
+
+void RemoveCreatedDirectories(const std::vector<fs::path>& created) {
+  for (auto it = created.rbegin(); it != created.rend(); ++it) {
+    // Only empty directories can be removed; a directory that still holds a
+    // file after a failed rollback is intentionally left for the user.
+    RemoveDirectoryW(it->c_str());
+  }
 }
 
 struct FileHash {
@@ -363,6 +463,90 @@ std::vector<FileEntry> Enumerate(const fs::path& root,
   return entries;
 }
 
+struct ImportEntry {
+  std::wstring name;  // normalized, '/'-separated path relative to package root
+  fs::path source;
+  std::uintmax_t size = 0;
+};
+
+bool IsIgnoredPackageDirectory(const std::wstring& name) {
+  static const std::set<std::wstring, OrdinalLess> ignored = {
+      L"build", L"custom", L"logs", L"node_modules", L"plum", L"sync"};
+  return name.front() == L'.' || ignored.count(name) != 0;
+}
+
+bool IsReservedPackageYaml(const std::wstring& name) {
+  static const std::set<std::wstring, OrdinalLess> reserved = {
+      L"default.yaml", L"installation.yaml", L"key_bindings.yaml",
+      L"squirrel.yaml", L"user.yaml", L"weasel.yaml"};
+  return reserved.count(name) != 0 || EndsWith(name, L".custom.yaml");
+}
+
+bool IsImportablePackageFile(const std::wstring& relative) {
+  std::wstring normalized;
+  if (!SafeRelativeName(relative, &normalized))
+    return false;
+  const auto name = fs::path(normalized).filename().native();
+  if (IsRecipePath(normalized))
+    return true;
+  if (EndsWith(name, L".yaml") || EndsWith(name, L".yml"))
+    return !IsReservedPackageYaml(name);
+  if (EndsWith(name, L".txt") || EndsWith(name, L".lua") ||
+      EndsWith(name, L".json") || EndsWith(name, L".gram") ||
+      EndsWith(name, L".ocd2") || EndsWith(name, L".db"))
+    return true;
+  return false;
+}
+
+// Walks a whole profile folder, not just its top level. Rime schemes routinely
+// keep import_tables under cn_dicts/, Lua under lua/ and OpenCC data under
+// opencc/; importing only the top-level YAML made otherwise valid packages
+// fail dependency checks. Executables, scripts outside Lua, images, README and
+// user overrides are deliberately excluded.
+std::vector<ImportEntry> EnumeratePackage(const fs::path& root) {
+  CheckDirectory(root);
+  std::vector<ImportEntry> entries;
+  std::set<std::wstring, OrdinalLess> names;
+  std::function<void(const fs::path&, const std::wstring&)> visit =
+      [&](const fs::path& directory, const std::wstring& prefix) {
+        for (const auto& item : fs::directory_iterator(directory)) {
+          const auto name = item.path().filename().native();
+          const DWORD attrs = Attributes(item.path());
+          if (attrs == INVALID_FILE_ATTRIBUTES)
+            throw Error(L"无法读取目录项：\n" + item.path().wstring());
+          if (attrs & FILE_ATTRIBUTE_REPARSE_POINT)
+            throw Error(L"方案文件夹包含链接或重解析点：\n" +
+                        item.path().wstring());
+          if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
+            if (!IsIgnoredPackageDirectory(name))
+              visit(item.path(), prefix + name + L"/");
+            continue;
+          }
+          if (attrs & FILE_ATTRIBUTE_DEVICE)
+            continue;
+          const auto relative = prefix + name;
+          if (!IsImportablePackageFile(relative))
+            continue;
+          std::wstring normalized;
+          if (!SafeRelativeName(relative, &normalized))
+            throw Error(L"方案文件夹包含不支持的路径：\n" + relative);
+          if (!names.insert(normalized).second)
+            throw Error(L"方案文件夹包含大小写冲突的文件名：\n" +
+                        normalized);
+          entries.push_back({normalized, item.path(),
+                             fs::file_size(item.path())});
+          if (entries.size() > kMaxFiles)
+            throw Error(L"支持的文件超过 1024 个，请先整理目录。");
+        }
+      };
+  visit(root, L"");
+  std::sort(entries.begin(), entries.end(),
+            [](const ImportEntry& a, const ImportEntry& b) {
+              return OrdinalLess{}(a.name, b.name);
+            });
+  return entries;
+}
+
 fs::path PickPath(HWND owner,
                   const wchar_t* title,
                   bool folder,
@@ -482,19 +666,27 @@ struct Config {
 void FindDependencies(const fs::path& origin,
                       const std::wstring& name,
                       std::set<std::wstring, OrdinalLess>& dependencies) {
-  const bool dict = EndsWith(name, L".dict.yaml");
+  std::wstring normalized;
+  if (!SafeRelativeName(name, &normalized))
+    throw Error(L"不支持的相对路径：\n" + name);
+  const fs::path relative(normalized);
+  const auto leaf = relative.filename().native();
+  (void)leaf;
+  const bool dict = EndsWith(leaf, L".dict.yaml");
   const std::wstring extension = dict ? L".dict.yaml" : L".schema.yaml";
   Config config(origin, dict);
-  const auto id = config.Get(dict ? "name" : "schema/schema_id");
-  if (id.empty() || !SafeName(id) || !Same(id + extension, name))
-    throw Error(L"文件名必须与 YAML 中的方案 ID 或词典名一致：\n" + name);
+  // Popular packages use YAML names that differ from their file names (for
+  // example cn_dicts_cell/industry_product.dict.yaml whose name is
+  // alibaba_product). The import tables are the source of truth, so the
+  // filename is not required to repeat that name.
   const auto add = [&](const std::wstring& id, const wchar_t* suffix) {
     if (id.empty())
       return;
-    const auto dependency = id + suffix;
-    if (!SafeName(id) || !IsRecipe(dependency))
-      throw Error(L"依赖名不受支持：\n" + id);
-    if (!Same(dependency, name))
+    std::wstring dependency;
+    if (!SafeRelativeName(id + suffix, &dependency) ||
+        !IsRecipePath(dependency))
+      throw Error(L"依赖名不受支持：\n" + id + suffix);
+    if (!Same(dependency, normalized))
       dependencies.insert(dependency);
   };
   for (const auto& dependency :
@@ -519,10 +711,13 @@ void ApplyChanges(const ManagementCenterCallbacks& callbacks,
                   const std::function<void()>& preflight) {
   if (!callbacks.run_maintenance)
     throw Error(L"此入口没有部署和维护功能。");
+  std::vector<fs::path> created_dirs;
   const auto operation = [&]() -> int {
     if (preflight)
       preflight();
     for (const auto& change : changes) {
+      EnsureTargetParents(callbacks.user_data_dir, change.target,
+                          &created_dirs);
       const bool present = CheckFile(change.target);
       if (present != !change.before.empty() ||
           (present && Sha256(change.target) != change.before))
@@ -578,6 +773,8 @@ void ApplyChanges(const ManagementCenterCallbacks& callbacks,
         failed = true;
       }
     }
+    if (!failed)
+      RemoveCreatedDirectories(created_dirs);
     stage.keep = failed;
     if (failed)
       throw std::runtime_error("EndfieldIME management rollback failed");
@@ -616,9 +813,10 @@ void CheckDependencies(
     const std::set<std::wstring, OrdinalLess>& dependencies) {
   std::set<std::wstring, OrdinalLess> missing;
   for (const auto& name : dependencies) {
-    if (staged.count(name) || CheckFile(callbacks.user_data_dir / name) ||
+    if (staged.count(name) ||
+        ExistingRelativeFile(callbacks.user_data_dir, name) ||
         (!callbacks.shared_data_dir.empty() &&
-         CheckFile(callbacks.shared_data_dir / name)))
+         ExistingRelativeFile(callbacks.shared_data_dir, name)))
       continue;
     missing.insert(name);
   }
@@ -626,77 +824,149 @@ void CheckDependencies(
     throw Error(L"缺少下列方案或词典依赖，现有设置未修改：" + Summary(missing));
 }
 
-void ImportRecipesImpl(const ManagementCenterCallbacks& callbacks,
-                       HWND owner,
-                       bool folder,
-                       std::wstring* status) {
-  std::wstring ignored;
-  const auto source =
-      PickPath(owner,
-               folder ? L"选择包含方案和配套词典的文件夹"
-                      : L"选择一个 .schema.yaml 或 .dict.yaml 文件",
-               folder, folder ? nullptr : L"*.schema.yaml;*.dict.yaml",
-               L"方案和词典 YAML", nullptr, false);
+void ImportRecipesAtPathImpl(const ManagementCenterCallbacks& callbacks,
+                             HWND owner,
+                             const fs::path& source,
+                             bool folder,
+                             bool confirm,
+                             std::wstring* status) {
   if (source.empty()) {
     if (status)
       *status = L"已取消导入。";
     return;
   }
-  const fs::path root = folder ? source : source.parent_path();
+  fs::path root = folder ? source : source.parent_path();
   const auto single = source.filename().native();
   if (!folder && (!IsRecipe(single) || !CheckFile(source)))
     throw Error(L"请选择普通的方案或词典 YAML。");
-  auto selected =
-      folder ? Enumerate(root, IsRecipe) : std::vector<FileEntry>{{single, {}, 0}};
+  std::vector<ImportEntry> selected;
+  if (folder) {
+    selected = EnumeratePackage(root);
+    // Archive packages often wrap everything in one top-level folder. If the
+    // selected folder itself has no schema but one directory holds them all,
+    // use that directory as the package root so Rime finds the schemas.
+    bool has_top_level_schema = false;
+    bool has_schema = false;
+    std::wstring schema_dir;
+    bool schema_dir_same = true;
+    for (const auto& entry : selected) {
+      if (!EndsWith(entry.name, L".schema.yaml"))
+        continue;
+      has_schema = true;
+      const auto slash = entry.name.find_last_of(L'/');
+      const auto parent =
+          slash == std::wstring::npos ? L"" : entry.name.substr(0, slash);
+      if (parent.empty())
+        has_top_level_schema = true;
+      if (schema_dir_same && (schema_dir.empty() || schema_dir == parent)) {
+        schema_dir = parent;
+        schema_dir_same = true;
+        continue;
+      }
+      schema_dir_same = false;
+    }
+    if (has_schema && !has_top_level_schema && schema_dir_same &&
+        !schema_dir.empty()) {
+      const auto prefix = schema_dir + L"/";
+      const bool all_inside =
+          std::all_of(selected.begin(), selected.end(),
+                      [&](const ImportEntry& entry) {
+                        return entry.name.size() > prefix.size() &&
+                               entry.name.compare(0, prefix.size(), prefix) ==
+                                   0;
+                      });
+      if (all_inside) {
+        std::vector<ImportEntry> unwrapped;
+        unwrapped.reserve(selected.size());
+        for (const auto& entry : selected) {
+          unwrapped.push_back(
+              {entry.name.substr(prefix.size()),
+               root / fs::path(schema_dir) /
+                   fs::path(entry.name.substr(prefix.size())),
+               entry.size});
+        }
+        root = root / fs::path(schema_dir);
+        selected = std::move(unwrapped);
+      }
+    }
+    if (selected.empty() ||
+        !std::any_of(selected.begin(), selected.end(),
+                     [](const ImportEntry& entry) {
+                       return EndsWith(entry.name, L".schema.yaml");
+                     }))
+      throw Error(L"所选文件夹没有可导入的 Rime 方案（.schema.yaml）。如果下载的是 .zip 压缩包，请先解压，再选择解压后的方案文件夹。");
+  } else {
+    if (!CheckFile(source))
+      throw Error(L"所选文件不存在。");
+    selected.push_back({single, source, fs::file_size(source)});
+  }
   if (selected.empty())
     throw Error(L"所选位置没有可导入的方案或词典 YAML。");
   CheckDirectory(callbacks.user_data_dir);
   StagingDir stage(callbacks.user_data_dir, L"endfield-transaction-");
   std::vector<Change> changes;
-  std::set<std::wstring, OrdinalLess> staged, dependencies, conflicts,
-      installed;
+  std::set<std::wstring, OrdinalLess> staged, conflicts, installed,
+      replaces;
   for (const auto& entry : selected) {
     const auto payload =
         stage.path / (std::to_wstring(changes.size()) + L".new");
-    const auto target = callbacks.user_data_dir / entry.name;
-    const bool user_exists = CheckFile(target);
-    const auto shared = callbacks.shared_data_dir / entry.name;
+    const auto target = callbacks.user_data_dir / fs::path(entry.name);
+    const bool user_exists = ExistingRelativeFile(callbacks.user_data_dir,
+                                                  entry.name);
+    const auto shared = callbacks.shared_data_dir / fs::path(entry.name);
     const bool shared_exists =
-        !callbacks.shared_data_dir.empty() && CheckFile(shared);
-    if (user_exists || shared_exists) {
-      if (Sha256(root / entry.name) != Sha256(user_exists ? target : shared))
-        conflicts.insert(entry.name);
-      else
-        installed.insert(entry.name);
+        !callbacks.shared_data_dir.empty() &&
+        ExistingRelativeFile(callbacks.shared_data_dir, entry.name);
+    if (user_exists && Sha256(entry.source) != Sha256(target)) {
+      // Never rewrite a file the user already owns; only identical content is
+      // considered already installed.
+      conflicts.insert(entry.name);
       continue;
     }
-    CopyBytes(root / entry.name, payload);
-    FindDependencies(payload, entry.name, dependencies);
+    if (user_exists) {
+      installed.insert(entry.name);
+      continue;
+    }
+    if (shared_exists) {
+      if (Sha256(entry.source) == Sha256(shared)) {
+        installed.insert(entry.name);
+        continue;
+      }
+      // A shared-only file is shadowed by an identical path in the user data
+      // directory. The shared distribution is never modified, so the built-in
+      // schemes keep their own bytes on disk.
+      CopyBytes(entry.source, payload);
+      staged.insert(entry.name);
+      replaces.insert(entry.name);
+      changes.push_back({target, payload, {}, Sha256(payload), {}});
+      continue;
+    }
+    CopyBytes(entry.source, payload);
     staged.insert(entry.name);
     changes.push_back({target, payload, {}, Sha256(payload), {}});
   }
   if (!conflicts.empty())
     throw Error(L"同名文件内容不同，本次没有导入任何文件：" +
                 Summary(conflicts));
-  const auto preflight = [&] {
-    CheckDependencies(callbacks, staged, dependencies);
-    for (const auto& name : staged) {
-      if (!callbacks.shared_data_dir.empty() &&
-          CheckFile(callbacks.shared_data_dir / name))
-        throw Error(L"共享目录出现同名文件，未继续导入：\n" + name);
-    }
-  };
-  preflight();
+  // Missing dependencies are deliberately not fatal here: Rime only compiles
+  // the schemas on the active selection, and a package can ship auxiliary
+  // schemes whose optional dependencies are not bundled. Selecting one of
+  // those schemes later fails loudly and keeps the current selection.
+  const auto preflight = [] {};
   if (changes.empty())
     throw Error(L"所选文件已存在且内容相同，无需导入。");
   std::wstring text =
-      L"只导入以下新文件，不覆盖已有设置、不改变默认方案：" + Summary(staged);
+      L"只导入以下新文件（保持目录结构），不覆盖已有设置、不改变默认方案：" +
+      Summary(staged);
+  if (!replaces.empty())
+    text += L"\n\n以下文件与内置资源同名，将在用户数据目录使用你导入的版本，"
+            L"内置文件保持不变：" + Summary(replaces);
   if (!installed.empty())
-    text += L"\n\n以下文件已安装，将保留：" + Summary(installed);
+    text += L"\n\n以下文件已存在且内容相同，将保留：" + Summary(installed);
   text +=
-      L"\n\n已检查常见的方案和词典依赖。脚本、插件和其他资源不随此入口安装。只"
-      L"导入你信任的方案。";
-  if (MessageBoxW(owner, text.c_str(), L"确认导入方案",
+      L"\n\n保持目录结构导入；不会覆盖用户数据，只导入你信任的方案。";
+  if (confirm &&
+      MessageBoxW(owner, text.c_str(), L"确认导入方案",
                   MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) {
     if (status)
       *status = L"已取消导入。";
@@ -1454,13 +1724,36 @@ bool RestoreBackup(const ManagementCenterCallbacks& callbacks,
   });
 }
 
+bool ImportRecipesAtPath(const ManagementCenterCallbacks& callbacks,
+                         const fs::path& source,
+                         bool folder,
+                         bool confirm,
+                         std::wstring* status,
+                         std::wstring* error) {
+  return Guard(error, [&] {
+    ImportRecipesAtPathImpl(callbacks, nullptr, source, folder, confirm, status);
+    return true;
+  });
+}
+
 bool ImportRecipes(const ManagementCenterCallbacks& callbacks,
                    HWND owner,
                    bool folder,
                    std::wstring* status,
                    std::wstring* error) {
   return Guard(error, [&] {
-    ImportRecipesImpl(callbacks, owner, folder, status);
+    const auto source =
+        PickPath(owner,
+                 folder ? L"选择包含方案和配套词典的文件夹"
+                        : L"选择一个 .schema.yaml 或 .dict.yaml 文件",
+                 folder, folder ? nullptr : L"*.schema.yaml;*.dict.yaml",
+                 L"方案和词典 YAML", nullptr, false);
+    if (source.empty()) {
+      if (status)
+        *status = L"已取消导入。";
+      return true;
+    }
+    ImportRecipesAtPathImpl(callbacks, owner, source, folder, true, status);
     return true;
   });
 }

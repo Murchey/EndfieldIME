@@ -305,6 +305,66 @@ int wmain(int argc, wchar_t** argv) {
           return 0;
         });
   }
+  if (std::wstring(argv[3]) == L"--import-folder") {
+    if (argc < 5) {
+      std::fwprintf(stderr, L"usage: settings_preview <shared> <profile> --import-folder <folder>\n");
+      return 2;
+    }
+    std::wstring status, error;
+    if (!weasel::deployer::ImportRecipesAtPath(
+            callbacks, std::filesystem::path(argv[4]), true, false, &status,
+            &error)) {
+      std::cerr << "IMPORT-FAILED[" << error.size() << "] "
+                << wstring_to_string(error, CP_UTF8) << "\n";
+      return 20;
+    }
+    std::cout << "IMPORT-OK " << wstring_to_string(status, CP_UTF8) << "\n";
+    if (!rime->deploy()) {
+      std::cerr << "DEPLOY-FAILED\n";
+      return 21;
+    }
+    std::vector<SchemaItem> schemas;
+    if (!LoadSchemas(&schemas, &error)) {
+      std::cerr << "SCHEMA-LIST-FAILED "
+                << wstring_to_string(error, CP_UTF8) << "\n";
+      return 22;
+    }
+    std::cout << "SCHEMAS=" << schemas.size() << "\n";
+    for (const auto& schema : schemas)
+      std::cout << (schema.selected ? "* " : "- ") << schema.id << "\n";
+    if (argc < 6)
+      return 0;
+    const std::string expected = wstring_to_string(argv[5], CP_UTF8);
+    bool found = false;
+    for (const auto& schema : schemas)
+      found = found || schema.id == expected;
+    if (!found) {
+      std::cerr << "EXPECTED-SCHEMA-MISSING " << expected << "\n";
+      return 23;
+    }
+    std::cout << "EXPECTED-SCHEMA-LISTED " << expected << "\n";
+    if (!ApplySchemas(callbacks, {expected}, &error)) {
+      std::cerr << "SCHEMA-APPLY-FAILED "
+                << wstring_to_string(error, CP_UTF8) << "\n";
+      return 24;
+    }
+    if (!rime->deploy()) {
+      std::cerr << "SCHEMA-DEPLOY-FAILED\n";
+      return 25;
+    }
+    if (!LoadSchemas(&schemas, &error)) {
+      std::cerr << "SCHEMA-LIST-FAILED "
+                << wstring_to_string(error, CP_UTF8) << "\n";
+      return 26;
+    }
+    for (const auto& schema : schemas)
+      if (schema.id == expected && schema.selected) {
+        std::cout << "EXPECTED-SCHEMA-SELECTED " << expected << "\n";
+        return 0;
+      }
+    std::cerr << "EXPECTED-SCHEMA-NOT-SELECTED " << expected << "\n";
+    return 27;
+  }
   if (std::wstring(argv[3]) == L"--show") {
     ShowEndfieldSettings(nullptr, callbacks, SettingsPage::Appearance);
     return 0;

@@ -127,14 +127,24 @@ bool RestoreBackup(const ManagementCenterCallbacks& callbacks,
                    std::wstring* status,
                    std::wstring* error);
 
-// Import is intentionally the same safe flow that the legacy entry used:
-// dependencies and conflicts are checked before a confirmation, and no
-// existing file is overwritten.
+// Import keeps the legacy safe flow: the file set and user-data conflicts are
+// checked before confirmation, and files already owned by the user are never
+// overwritten. Shared-only files with the same relative path may be shadowed
+// by the imported package in the user data directory.
 bool ImportRecipes(const ManagementCenterCallbacks& callbacks,
                    HWND owner,
                    bool folder,
                    std::wstring* status,
                    std::wstring* error);
+
+// Same import transaction as ImportRecipes, but with an explicit source path.
+// Used by the native verification host; the UI entry keeps using the picker.
+bool ImportRecipesAtPath(const ManagementCenterCallbacks& callbacks,
+                         const std::filesystem::path& source,
+                         bool folder,
+                         bool confirm,
+                         std::wstring* status,
+                         std::wstring* error);
 
 bool ApplyAppearance(const ManagementCenterCallbacks& callbacks,
                      const EndfieldAppearance& appearance,

@@ -2,11 +2,23 @@
 
 基于 [小狼毫 Weasel](https://github.com/rime/weasel) 与 [Rime](https://rime.im/) 修改的 Windows 开源输入法。保留 RIME 的输入方案体系，并按 endfield-ui 规范重做了候选窗、安装流程、输入统计与设置中心。项目沿用 GPLv3，原项目致谢见文末。
 
-[下载 EndfieldIME](https://github.com/Murchey/EndfieldIME/releases) · [Windows CI](https://github.com/Murchey/EndfieldIME/actions/workflows/ci.yml) · [用户指南](#用户指南) · [开发者文档](#开发者文档)
+[下载 EndfieldIME](https://github.com/Murchey/EndfieldIME/releases) · [Windows CI](https://github.com/Murchey/EndfieldIME/actions/workflows/ci.yml) · [Star 趋势](#star-趋势) · [用户指南](#用户指南) · [开发者文档](#开发者文档)
 
 ![EndfieldIME 终末地风格横向深色候选窗：终末地、终末、终端、终结](docs/images/candidate-demo.png)
 
 *终末地风格横向深色候选窗：信号黄纯文字高亮，候选窗由产品 Direct2D 渲染代码输出（隔离预览）。*
+
+## Star 趋势
+
+<a href="https://www.star-history.com/?repos=Murchey%2FEndfieldIME&amp;type=date&amp;legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=Murchey/EndfieldIME&amp;type=date&amp;legend=top-left&amp;theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=Murchey/EndfieldIME&amp;type=date&amp;legend=top-left" />
+    <img src="https://api.star-history.com/chart?repos=Murchey/EndfieldIME&amp;type=date&amp;legend=top-left" alt="EndfieldIME GitHub Star 趋势图" width="760" />
+  </picture>
+</a>
+
+*图表由 [Star History](https://www.star-history.com/?repos=Murchey%2FEndfieldIME&type=date&legend=top-left) 依据 GitHub Stargazers 数据自动生成，随 Star 数更新；点击可查看交互版本。*
 
 ## 用户指南
 
@@ -60,7 +72,7 @@
 
 安装时选中的方案会写入用户配置（`default.custom.yaml`），之后 F4 只在这些可用方案之间切换。方案列表与默认方案定义在 [`schemas/data/default.yaml`](schemas/data/default.yaml) 的 `schema_list` 中，发行清单见 [`schemas/bundle.json`](schemas/bundle.json)，默认方案为 `rime_ice`。
 
-“方案与导入”页还支持启用/停用方案、导入方案文件夹或单个 YAML、应用方案并部署；导入不会覆盖已有文件。
+“方案与导入”页还支持启用/停用方案、导入方案文件夹或单个 YAML、应用方案并部署；导入保持方案的目录结构，不会覆盖你已有的用户文件。
 
 ### 候选窗：外观、布局与动效
 
