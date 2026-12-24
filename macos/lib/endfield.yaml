@@ -1,0 +1,81 @@
+# Squirrel 1.x · Rime colors use 0xBBGGRR.
+endfield_dark_pingfang:
+  name: 终末地暗色／Endfield
+  author: EndfieldIME
+  candidate_list_layout: linear
+  text_orientation: horizontal
+  inline_preedit: true
+  inline_candidate: false
+  candidate_format: '[label]. [candidate] [comment]'
+  font_face: PingFangSC-Regular
+  font_point: 14
+  label_font_face: PingFangSC-Regular
+  label_font_point: 14
+  comment_font_face: PingFangSC-Regular
+  comment_font_point: 14
+  corner_radius: 4
+  hilited_corner_radius: 0
+  border_width: 4
+  border_height: 6
+  shadow_size: 0
+  translucency: false
+  show_paging: false
+  back_color: 0x222222
+  text_color: 0xededed
+  hilited_text_color: 0xededed
+  hilited_back_color: 0x303030
+  candidate_text_color: 0xededed
+  candidate_back_color: 0x222222
+  hilited_candidate_text_color: 0x00faff
+  hilited_candidate_back_color: 0x222222
+  label_color: 0xa3a3a3
+  hilited_candidate_label_color: 0xa3a3a3
+  comment_text_color: 0xa3a3a3
+  hilited_comment_text_color: 0xa3a3a3
+
+# HarmonyOS Sans SC · https://developer.huawei.com/consumer/cn/design/resource-V1/
+endfield_dark:
+  __include: endfield_dark_pingfang
+  font_face: "HarmonyOS_Sans_SC,PingFangSC-Regular"
+  label_font_face: "HarmonyOS_Sans_SC,PingFangSC-Regular"
+  comment_font_face: "HarmonyOS_Sans_SC,PingFangSC-Regular"
+
+endfield_light_pingfang:
+  __include: endfield_dark_pingfang
+  name: 终末地浅色／Endfield Light
+  back_color: 0xf2f4f4
+  border_color: 0x00000000
+  text_color: 0x161616
+  hilited_text_color: 0x161616
+  hilited_back_color: 0xe0e4e4
+  candidate_text_color: 0x161616
+  candidate_back_color: 0xf2f4f4
+  hilited_candidate_text_color: 0x00adee
+  hilited_candidate_back_color: 0xf2f4f4
+  label_color: 0x5c5c5c
+  hilited_candidate_label_color: 0x5c5c5c
+  comment_text_color: 0x5c5c5c
+  hilited_comment_text_color: 0x5c5c5c
+
+endfield_light:
+  __include: endfield_light_pingfang
+  font_face: "HarmonyOS_Sans_SC,PingFangSC-Regular"
+  label_font_face: "HarmonyOS_Sans_SC,PingFangSC-Regular"
+  comment_font_face: "HarmonyOS_Sans_SC,PingFangSC-Regular"
+
+# Stack rows without rotating the text or changing other Squirrel themes.
+endfield_dark_stacked:
+  __include: endfield_dark
+  candidate_list_layout: stacked
+
+endfield_light_stacked:
+  __include: endfield_light
+  candidate_list_layout: stacked
+
+endfield_dark_pingfang_stacked:
+  __include: endfield_dark_pingfang
+  candidate_list_layout: stacked
+
+endfield_light_pingfang_stacked:
+  __include: endfield_light_pingfang
+  candidate_list_layout: stacked
