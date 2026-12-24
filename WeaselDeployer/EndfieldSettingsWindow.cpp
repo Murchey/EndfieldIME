@@ -112,6 +112,7 @@ enum : int {
   kSchemaToggle,
   kImportFolder,
   kImportFile,
+  kImportPackage,
   kSchemaRefresh,
 
   kDictList = 3200,
@@ -955,6 +956,7 @@ class SettingsWindow {
   void UpdateSchemaDetails();
   void ApplySchemaSelection();
   void ImportRecipes(bool folder);
+  void ImportRecipePackage();
 
   void ReloadDictionaries();
   void PopulateDictionaries();
@@ -1444,6 +1446,7 @@ void SettingsWindow::CreateControls() {
   AddEdit(kSchemaHotkeys, SettingsPage::Schemas, ES_READONLY | ES_AUTOHSCROLL);
   AddButton(kSchemaToggle, SettingsPage::Schemas, L"启用 / 停用");
   AddButton(kImportFolder, SettingsPage::Schemas, L"导入方案文件夹");
+  AddButton(kImportPackage, SettingsPage::Schemas, L"导入压缩包");
   AddButton(kImportFile, SettingsPage::Schemas, L"导入单个 YAML");
   AddButton(kSchemaRefresh, SettingsPage::Schemas, L"刷新");
   AddButton(kSchemaApply, SettingsPage::Schemas, L"应用方案");
@@ -1609,13 +1612,19 @@ void SettingsWindow::Layout() {
                           page_bottom});
     Place(kImportFolder,
           {left + S(118), page_bottom - button_h,
-           left + S(268), page_bottom});
+           left + S(260), page_bottom});
+    Place(kImportPackage,
+          {left + S(268), page_bottom - button_h,
+           left + S(384), page_bottom});
     Place(kImportFile,
-          {left + S(276), page_bottom - button_h,
-           left + S(426), page_bottom});
-    Place(kSchemaRefresh,
-          {left + S(434), page_bottom - button_h,
+          {left + S(392), page_bottom - button_h,
            left + S(500), page_bottom});
+    // Refresh sits beside the primary action in the detail column: the
+    // toolbar row under the list is already full once the archive entry
+    // joins the three import actions.
+    Place(kSchemaRefresh,
+          {right - primary_w - S(86), page_bottom - button_h,
+           right - primary_w - S(10), page_bottom});
     Place(kSchemaApply,
           {right - primary_w, page_bottom - button_h, right, page_bottom});
   } else if (page_ == SettingsPage::Dictionary) {
@@ -2523,7 +2532,24 @@ void SettingsWindow::ImportRecipes(bool folder) {
     return;
   std::wstring status;
   std::wstring error;
-  if (weasel::deployer::ImportRecipes(callbacks_, dialog_, folder, &status, &error)) {
+  if (weasel::deployer::ImportRecipes(callbacks_, dialog_, folder, false,
+                                      &status, &error)) {
+    if (!status.empty())
+      SetStatus(status);
+    ReloadSchemas();
+  } else {
+    SetStatus(error.empty() ? L"导入未完成。" : error, true);
+  }
+  EndBusy();
+}
+
+void SettingsWindow::ImportRecipePackage() {
+  if (!BeginBusy(L"正在解压并检查方案包…"))
+    return;
+  std::wstring status;
+  std::wstring error;
+  if (weasel::deployer::ImportRecipes(callbacks_, dialog_, false, true,
+                                      &status, &error)) {
     if (!status.empty())
       SetStatus(status);
     ReloadSchemas();
@@ -3114,6 +3140,10 @@ bool SettingsWindow::OnCommand(int id, int notification) {
     ImportRecipes(true);
     return TRUE;
   }
+  if (id == kImportPackage && notification == BN_CLICKED) {
+    ImportRecipePackage();
+    return TRUE;
+  }
   if (id == kImportFile && notification == BN_CLICKED) {
     ImportRecipes(false);
     return TRUE;
@@ -3683,12 +3713,12 @@ void SettingsWindow::DrawSchemas(HDC dc, const RECT& content) {
                {detail_x, S(415), content.right - S(36),
                 S(438)},
                palette_.ink2);
-    DrawTextIn(dc, font_tiny_, L"应用后写入 Rime 设置并部署；至少保留一个方案。",
+    DrawTextIn(dc, font_tiny_, L"导入只新增文件，不覆盖已有设置；应用后写入 Rime 设置并部署，至少保留一个方案。",
                {detail_x, S(476), content.right - S(36),
                 S(500)},
                palette_.ink2, DT_LEFT | DT_TOP | DT_WORDBREAK);
   } else {
-    DrawEmptyState(dc, list_frame_, schemas_.empty() ? L"尚无输入方案；可从文件夹或 YAML 文件导入。" : L"请选择一个方案。");
+    DrawEmptyState(dc, list_frame_, schemas_.empty() ? L"尚无输入方案；可导入方案压缩包、文件夹或 YAML 文件。" : L"请选择一个方案。");
     DrawTextIn(dc, font_small_, L"选择一个方案查看详情。",
                {detail_x, S(122), content.right - S(36),
                 S(150)},
@@ -3962,7 +3992,7 @@ void SettingsWindow::DrawFooter(HDC dc, const RECT& content) {
         text = dirty_ ? L"有未保存的外观更改。" : L"更改只影响候选窗；保存后重启输入服务。";
         break;
       case SettingsPage::Schemas:
-        text = L"方案启停是设置；应用后才部署。导入不会覆盖已有文件。";
+        text = L"方案启停是设置；应用后才部署。导入压缩包、文件夹或 YAML 都只新增文件，不覆盖已有文件。";
         break;
       case SettingsPage::Dictionary:
         text = L"选择词典后使用右侧工具；所有操作都有结果状态，不静默成功。";

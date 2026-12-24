@@ -207,6 +207,7 @@
     <ClCompile Include="FontSettingDialog.cpp" />
     <ClCompile Include="ManagementCenter.cpp" />
     <ClCompile Include="ManagementService.cpp" />
+    <ClCompile Include="ZipArchive.cpp" />
     <ClCompile Include="EndfieldSettingsWindow.cpp" />
     <ClCompile Include="stdafx.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Create</PrecompiledHeader>

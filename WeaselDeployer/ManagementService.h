@@ -131,14 +131,20 @@ bool RestoreBackup(const ManagementCenterCallbacks& callbacks,
 // checked before confirmation, and files already owned by the user are never
 // overwritten. Shared-only files with the same relative path may be shadowed
 // by the imported package in the user data directory.
+// |package| opens the picker for a .zip scheme package instead of a single
+// YAML file; the archive is unpacked into a staging directory and then goes
+// through exactly the same transaction.
 bool ImportRecipes(const ManagementCenterCallbacks& callbacks,
                    HWND owner,
                    bool folder,
+                   bool package,
                    std::wstring* status,
                    std::wstring* error);
 
 // Same import transaction as ImportRecipes, but with an explicit source path.
-// Used by the native verification host; the UI entry keeps using the picker.
+// A |source| ending in .zip is unpacked first, so |folder| stays false for
+// packages. Used by the native verification host; the UI entry keeps using
+// the picker.
 bool ImportRecipesAtPath(const ManagementCenterCallbacks& callbacks,
                          const std::filesystem::path& source,
                          bool folder,

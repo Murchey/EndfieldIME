@@ -305,14 +305,18 @@ int wmain(int argc, wchar_t** argv) {
           return 0;
         });
   }
-  if (std::wstring(argv[3]) == L"--import-folder") {
+  if (std::wstring(argv[3]) == L"--import-folder" ||
+      std::wstring(argv[3]) == L"--import-zip") {
+    const bool package = std::wstring(argv[3]) == L"--import-zip";
     if (argc < 5) {
-      std::fwprintf(stderr, L"usage: settings_preview <shared> <profile> --import-folder <folder>\n");
+      std::fwprintf(
+          stderr,
+          L"usage: settings_preview <shared> <profile> --import-folder|--import-zip <path> [expected-schema-id]\n");
       return 2;
     }
     std::wstring status, error;
     if (!weasel::deployer::ImportRecipesAtPath(
-            callbacks, std::filesystem::path(argv[4]), true, false, &status,
+            callbacks, std::filesystem::path(argv[4]), !package, false, &status,
             &error)) {
       std::cerr << "IMPORT-FAILED[" << error.size() << "] "
                 << wstring_to_string(error, CP_UTF8) << "\n";

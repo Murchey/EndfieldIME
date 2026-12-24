@@ -11,6 +11,7 @@
 #include <WeaselUtility.h>
 #include <WeaselStyleColor.h>
 #include <EndfieldPageSize.h>
+#include "ZipArchive.h"
 #include "UIStyleSettings.h"
 #include "resource.h"
 
@@ -20,6 +21,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <map>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -824,6 +826,134 @@ void CheckDependencies(
     throw Error(L"缺少下列方案或词典依赖，现有设置未修改：" + Summary(missing));
 }
 
+bool IsZipFile(const std::wstring& name) {
+  return SafeName(name) && EndsWith(name, L".zip");
+}
+
+// Packages downloaded from Rime release pages usually wrap the profile in one
+// top-level directory. When every file shares that single directory and no
+// schema sits at the root, the directory becomes the package root so Rime finds
+// the schemas where it expects them. Returns the root to use.
+fs::path UnwrapPackageRoot(const fs::path& root,
+                           std::vector<ImportEntry>* selected) {
+  bool has_top_level_schema = false;
+  bool has_schema = false;
+  std::wstring schema_dir;
+  bool schema_dir_same = true;
+  for (const auto& entry : *selected) {
+    if (!EndsWith(entry.name, L".schema.yaml"))
+      continue;
+    has_schema = true;
+    const auto slash = entry.name.find_last_of(L'/');
+    const auto parent =
+        slash == std::wstring::npos ? L"" : entry.name.substr(0, slash);
+    if (parent.empty())
+      has_top_level_schema = true;
+    if (schema_dir_same && (schema_dir.empty() || schema_dir == parent)) {
+      schema_dir = parent;
+      continue;
+    }
+    schema_dir_same = false;
+  }
+  if (!has_schema || has_top_level_schema || !schema_dir_same || schema_dir.empty())
+    return root;
+  const auto prefix = schema_dir + L"/";
+  const bool all_inside =
+      std::all_of(selected->begin(), selected->end(),
+                  [&](const ImportEntry& entry) {
+                    return entry.name.size() > prefix.size() &&
+                           entry.name.compare(0, prefix.size(), prefix) == 0;
+                  });
+  if (!all_inside)
+    return root;
+  std::vector<ImportEntry> unwrapped;
+  unwrapped.reserve(selected->size());
+  for (const auto& entry : *selected) {
+    const auto rest = entry.name.substr(prefix.size());
+    unwrapped.push_back(
+        {rest, root / fs::path(schema_dir) / fs::path(rest), entry.size});
+  }
+  *selected = std::move(unwrapped);
+  return root / fs::path(schema_dir);
+}
+
+// Extracts a downloaded .zip scheme package into |stage_root| and returns the
+// files the ordinary import transaction may consider. The archive is treated as
+// untrusted input: member names are validated, only the file types the folder
+// import already accepts are written, and everything else is skipped rather
+// than reported as an error, so a README or screenshot never blocks a package.
+std::vector<ImportEntry> ExtractPackageArchive(const fs::path& archive,
+                                               const fs::path& stage_root,
+                                               fs::path* root) {
+  ZipArchive zip;
+  std::wstring zip_error;
+  if (!zip.Open(archive, &zip_error))
+    throw Error(zip_error);
+  CheckDirectory(stage_root);
+  std::vector<ImportEntry> entries;
+  for (std::size_t index = 0; index < zip.entries().size(); ++index) {
+    const auto& entry = zip.entries()[index];
+    std::wstring normalized;
+    if (!SafeRelativeName(entry.name, &normalized)) {
+      // A member the file policy can never accept is dropped before it can
+      // reach the disk; the remaining package stays importable.
+      continue;
+    }
+    std::wstring filtered;
+    bool skip = false;
+    std::size_t begin = 0;
+    for (;;) {
+      const auto end = normalized.find(L'/', begin);
+      const auto stop = end == std::wstring::npos ? normalized.size() : end;
+      const auto part = normalized.substr(begin, stop - begin);
+      if (end != std::wstring::npos && IsIgnoredPackageDirectory(part)) {
+        skip = true;
+        break;
+      }
+      if (!filtered.empty())
+        filtered += L'/';
+      filtered += part;
+      if (end == std::wstring::npos)
+        break;
+      begin = end + 1;
+    }
+    if (skip || !IsImportablePackageFile(filtered))
+      continue;
+    if (entries.size() >= kMaxFiles)
+      throw Error(L"压缩包内可导入的文件超过 1024 个，请先整理方案包。");
+    const auto destination = stage_root / fs::path(filtered);
+    std::error_code failure;
+    fs::create_directories(destination.parent_path(), failure);
+    if (failure)
+      throw Error(L"无法创建方案包目录：\n" + destination.parent_path().wstring());
+    std::vector<char> data;
+    std::wstring error;
+    if (!zip.Extract(index, &data, &error))
+      throw Error(error);
+    std::ofstream out(destination, std::ios::binary | std::ios::trunc);
+    if (!out)
+      throw Error(L"无法写入方案包文件：\n" + destination.wstring());
+    if (!data.empty())
+      out.write(data.data(), static_cast<std::streamsize>(data.size()));
+    out.close();
+    if (!out)
+      throw Error(L"无法保存方案包文件：\n" + destination.wstring());
+    entries.push_back({filtered, destination, data.size()});
+  }
+  std::sort(entries.begin(), entries.end(),
+            [](const ImportEntry& a, const ImportEntry& b) {
+              return OrdinalLess{}(a.name, b.name);
+            });
+  if (entries.empty())
+    throw Error(L"压缩包里没有可导入的 Rime 方案文件（.schema.yaml、词典或配套数据）。");
+  if (!std::any_of(entries.begin(), entries.end(), [](const ImportEntry& entry) {
+        return EndsWith(entry.name, L".schema.yaml");
+      }))
+    throw Error(L"压缩包里没有 Rime 方案定义（.schema.yaml），请确认下载的是方案包。");
+  *root = UnwrapPackageRoot(stage_root, &entries);
+  return entries;
+}
+
 void ImportRecipesAtPathImpl(const ManagementCenterCallbacks& callbacks,
                              HWND owner,
                              const fs::path& source,
@@ -835,66 +965,33 @@ void ImportRecipesAtPathImpl(const ManagementCenterCallbacks& callbacks,
       *status = L"已取消导入。";
     return;
   }
-  fs::path root = folder ? source : source.parent_path();
   const auto single = source.filename().native();
-  if (!folder && (!IsRecipe(single) || !CheckFile(source)))
-    throw Error(L"请选择普通的方案或词典 YAML。");
+  if (!folder && !IsRecipe(single) && !IsZipFile(single))
+    throw Error(L"请选择普通的方案或词典 YAML，或 .zip 方案压缩包。");
+  fs::path root = (folder || IsZipFile(single)) ? source : source.parent_path();
+  CheckDirectory(callbacks.user_data_dir);
+  // A .zip package is extracted into its own staging directory, so the
+  // archive becomes an ordinary folder package before any conflict check or
+  // confirmation runs. Nothing from the archive reaches the user data
+  // directory until ApplyChanges moves the staged payloads, and the staging
+  // directory is always removed on the way out.
+  std::unique_ptr<StagingDir> extracted;
   std::vector<ImportEntry> selected;
   if (folder) {
     selected = EnumeratePackage(root);
-    // Archive packages often wrap everything in one top-level folder. If the
-    // selected folder itself has no schema but one directory holds them all,
-    // use that directory as the package root so Rime finds the schemas.
-    bool has_top_level_schema = false;
-    bool has_schema = false;
-    std::wstring schema_dir;
-    bool schema_dir_same = true;
-    for (const auto& entry : selected) {
-      if (!EndsWith(entry.name, L".schema.yaml"))
-        continue;
-      has_schema = true;
-      const auto slash = entry.name.find_last_of(L'/');
-      const auto parent =
-          slash == std::wstring::npos ? L"" : entry.name.substr(0, slash);
-      if (parent.empty())
-        has_top_level_schema = true;
-      if (schema_dir_same && (schema_dir.empty() || schema_dir == parent)) {
-        schema_dir = parent;
-        schema_dir_same = true;
-        continue;
-      }
-      schema_dir_same = false;
-    }
-    if (has_schema && !has_top_level_schema && schema_dir_same &&
-        !schema_dir.empty()) {
-      const auto prefix = schema_dir + L"/";
-      const bool all_inside =
-          std::all_of(selected.begin(), selected.end(),
-                      [&](const ImportEntry& entry) {
-                        return entry.name.size() > prefix.size() &&
-                               entry.name.compare(0, prefix.size(), prefix) ==
-                                   0;
-                      });
-      if (all_inside) {
-        std::vector<ImportEntry> unwrapped;
-        unwrapped.reserve(selected.size());
-        for (const auto& entry : selected) {
-          unwrapped.push_back(
-              {entry.name.substr(prefix.size()),
-               root / fs::path(schema_dir) /
-                   fs::path(entry.name.substr(prefix.size())),
-               entry.size});
-        }
-        root = root / fs::path(schema_dir);
-        selected = std::move(unwrapped);
-      }
-    }
+    root = UnwrapPackageRoot(root, &selected);
     if (selected.empty() ||
         !std::any_of(selected.begin(), selected.end(),
                      [](const ImportEntry& entry) {
                        return EndsWith(entry.name, L".schema.yaml");
                      }))
-      throw Error(L"所选文件夹没有可导入的 Rime 方案（.schema.yaml）。如果下载的是 .zip 压缩包，请先解压，再选择解压后的方案文件夹。");
+      throw Error(L"所选文件夹没有可导入的 Rime 方案（.schema.yaml）。请选择包含 .schema.yaml 的文件夹，或直接导入 .zip 方案压缩包。");
+  } else if (IsZipFile(single)) {
+    if (!CheckFile(source))
+      throw Error(L"所选压缩包不存在。");
+    extracted = std::make_unique<StagingDir>(callbacks.user_data_dir,
+                                             L"endfield-package-");
+    selected = ExtractPackageArchive(source, extracted->path, &root);
   } else {
     if (!CheckFile(source))
       throw Error(L"所选文件不存在。");
@@ -902,7 +999,6 @@ void ImportRecipesAtPathImpl(const ManagementCenterCallbacks& callbacks,
   }
   if (selected.empty())
     throw Error(L"所选位置没有可导入的方案或词典 YAML。");
-  CheckDirectory(callbacks.user_data_dir);
   StagingDir stage(callbacks.user_data_dir, L"endfield-transaction-");
   std::vector<Change> changes;
   std::set<std::wstring, OrdinalLess> staged, conflicts, installed,
@@ -956,8 +1052,10 @@ void ImportRecipesAtPathImpl(const ManagementCenterCallbacks& callbacks,
   if (changes.empty())
     throw Error(L"所选文件已存在且内容相同，无需导入。");
   std::wstring text =
-      L"只导入以下新文件（保持目录结构），不覆盖已有设置、不改变默认方案：" +
-      Summary(staged);
+      IsZipFile(single)
+          ? L"已从压缩包解出以下新文件（保持目录结构），不覆盖已有设置、不改变默认方案："
+          : L"只导入以下新文件（保持目录结构），不覆盖已有设置、不改变默认方案：";
+  text += Summary(staged);
   if (!replaces.empty())
     text += L"\n\n以下文件与内置资源同名，将在用户数据目录使用你导入的版本，"
             L"内置文件保持不变：" + Summary(replaces);
@@ -1739,15 +1837,22 @@ bool ImportRecipesAtPath(const ManagementCenterCallbacks& callbacks,
 bool ImportRecipes(const ManagementCenterCallbacks& callbacks,
                    HWND owner,
                    bool folder,
+                   bool package,
                    std::wstring* status,
                    std::wstring* error) {
   return Guard(error, [&] {
-    const auto source =
-        PickPath(owner,
-                 folder ? L"选择包含方案和配套词典的文件夹"
-                        : L"选择一个 .schema.yaml 或 .dict.yaml 文件",
-                 folder, folder ? nullptr : L"*.schema.yaml;*.dict.yaml",
-                 L"方案和词典 YAML", nullptr, false);
+    fs::path source;
+    if (folder) {
+      source = PickPath(owner, L"选择包含方案和配套词典的文件夹", true,
+                        nullptr, L"", nullptr, false);
+    } else if (package) {
+      source = PickPath(owner, L"选择方案压缩包（.zip）", false, L"*.zip",
+                        L"方案压缩包", nullptr, false);
+    } else {
+      source = PickPath(owner, L"选择一个 .schema.yaml 或 .dict.yaml 文件",
+                        false, L"*.schema.yaml;*.dict.yaml",
+                        L"方案和词典 YAML", nullptr, false);
+    }
     if (source.empty()) {
       if (status)
         *status = L"已取消导入。";
