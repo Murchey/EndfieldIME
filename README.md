@@ -204,6 +204,14 @@
 - **候选窗**：按 endfield-ui 规范绘制，不使用游戏素材；支持暗色、浅色与经典外观，默认使用暗色横排。
 - **范围**：继承 RIME 的输入方案体系，内置 9 套桌面方案并支持继续导入；不承诺安装包预装 Rime 社区的全部方案。
 
+## 下游分支列表
+
+以下项目由不同开发者独立开发与维护，相关问题请前往对应仓库反馈。
+
+| 平台 | 项目 | 简介 |
+|---|---|---|
+| macOS | [EndfieldIME-MacOS](https://github.com/triplepiers/EndfieldIME-MacOS) | 基于鼠须管（Squirrel）的终末地风格主题，提供交互式安装、配置与卸载工具。由 [@triplepiers](https://github.com/triplepiers) 独立维护。 |
+
 ## 开发者文档
 
 ### 仓库结构
